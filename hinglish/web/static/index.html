@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1e3a5f">
+  <meta name="description" content="Lightweight, mobile-first English to Roman Hinglish Translator">
+  <title>Hinglish Translator</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-top">
+      <h1>EN → Roman Hinglish</h1>
+      <span id="model-badge" class="badge badge-warn">Checking...</span>
+    </div>
+    <p id="status-banner" class="status-banner" role="status">
+      Checking engine status...
+    </p>
+    <nav class="tabs" role="tablist" aria-label="Main sections">
+      <button class="tab active" data-tab="translate" role="tab" aria-selected="true">Translate</button>
+      <button class="tab" data-tab="context" role="tab" aria-selected="false">Context &amp; Cast</button>
+      <button class="tab" data-tab="subtitles" role="tab" aria-selected="false">Subtitles</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: TRANSLATE & PIPELINE INSPECTOR -->
+    <section id="panel-translate" class="panel active" role="tabpanel">
+      <div class="card">
+        <label class="field-label" for="active-context">Active Context (Optional)</label>
+        <select id="active-context" class="input">
+          <option value="">None (Isolated sentence)</option>
+        </select>
+
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="speaker-name">Speaker</label>
+            <input id="speaker-name" class="input" type="text" placeholder="e.g. Meera" autocomplete="off">
+          </div>
+          <div>
+            <label class="field-label" for="addressee-name">Addressee</label>
+            <input id="addressee-name" class="input" type="text" placeholder="e.g. Rohan" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="speaker-gender">Speaker Grammatical Gender</label>
+            <select id="speaker-gender" class="input">
+              <option value="auto">Auto (from context)</option>
+              <option value="male">Male (manual)</option>
+              <option value="female">Female (manual)</option>
+              <option value="unknown">Unknown / Neutral</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="style-mode">Style &amp; Slang</label>
+            <div class="inline-pair">
+              <select id="style-mode" class="input" aria-label="Style">
+                <option value="adaptive">Adaptive</option>
+                <option value="casual">Casual</option>
+                <option value="neutral">Neutral</option>
+                <option value="formal">Formal</option>
+              </select>
+              <select id="slang-level" class="input" aria-label="Slang">
+                <option value="balanced">Balanced</option>
+                <option value="low">Low</option>
+                <option value="high">High</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <label class="field-label" for="source-text">English Input</label>
+        <textarea id="source-text" class="input textarea" rows="4" placeholder="Enter English dialogue or sentence..."></textarea>
+
+        <div class="row-between">
+          <label class="checkbox-label">
+            <input id="record-turn" type="checkbox" checked>
+            Save turn to active context
+          </label>
+          <button id="btn-translate" class="btn btn-primary" type="button">Run Engine</button>
+        </div>
+      </div>
+
+      <div id="translate-output" class="card hidden" aria-live="polite">
+        <div class="row-between">
+          <h2>Output &amp; Engine Analysis</h2>
+          <span id="resp-status" class="badge"></span>
+        </div>
+
+        <div id="translation-box" class="result-box"></div>
+
+        <div class="meta-grid" id="gender-summary"></div>
+        <div id="clarification-box" class="notice-box hidden"></div>
+
+        <details class="details-box">
+          <summary>Hierarchical Context Packet (<span id="budget-stats">0 chars</span>)</summary>
+          <pre id="context-json" class="code-block"></pre>
+        </details>
+
+        <details class="details-box">
+          <summary>Model Input Preview (Ready for Future Trained Model)</summary>
+          <pre id="prompt-preview" class="code-block"></pre>
+        </details>
+      </div>
+    </section>
+
+    <!-- TAB 2: HIERARCHICAL CONTEXT & CHARACTERS -->
+    <section id="panel-context" class="panel" role="tabpanel">
+      <div class="card">
+        <h2>Create Hierarchical Context</h2>
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="ctx-level">Level</label>
+            <select id="ctx-level" class="input">
+              <option value="conversation">Conversation</option>
+              <option value="series">Series</option>
+              <option value="movie">Movie</option>
+              <option value="episode">Episode</option>
+              <option value="scene">Scene</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="ctx-parent">Parent Context (Optional)</label>
+            <select id="ctx-parent" class="input">
+              <option value="">None (Top-level scope)</option>
+            </select>
+          </div>
+        </div>
+        <label class="field-label" for="ctx-title">Title</label>
+        <input id="ctx-title" class="input" type="text" placeholder="e.g. Series Name / Episode 1 / Coffee Shop Scene">
+
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="ctx-tone">Tone / Mood</label>
+            <input id="ctx-tone" class="input" type="text" placeholder="e.g. witty, sarcastic, tense">
+          </div>
+          <div>
+            <label class="field-label" for="ctx-summary">Summary</label>
+            <input id="ctx-summary" class="input" type="text" placeholder="Short context summary">
+          </div>
+        </div>
+        <button id="btn-create-ctx" class="btn btn-primary" type="button">Add Context Node</button>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <h2>Character Grammatical Gender</h2>
+          <button id="btn-compress-ctx" class="btn btn-secondary" type="button">Compress Active Context</button>
+        </div>
+        <p class="hint">
+          Sets grammatical gender for Roman Hinglish verb/adjective agreement (locked against automatic overrides).
+        </p>
+        <div class="grid-2">
+          <div>
+            <label class="field-label" for="char-scope">Scope</label>
+            <select id="char-scope" class="input"></select>
+          </div>
+          <div>
+            <label class="field-label" for="char-name">Character Name</label>
+            <input id="char-name" class="input" type="text" placeholder="e.g. Kaori">
+          </div>
+        </div>
+        <div class="row-between">
+          <select id="char-gender" class="input" aria-label="Grammatical gender">
+            <option value="male">Male (grammatical)</option>
+            <option value="female">Female (grammatical)</option>
+            <option value="unknown">Unknown / Neutral</option>
+            <option value="ambiguous">Ambiguous</option>
+          </select>
+          <button id="btn-save-char" class="btn btn-primary" type="button">Save Character</button>
+        </div>
+        <ul id="character-list" class="simple-list"></ul>
+      </div>
+
+      <div class="card">
+        <h2>Established Terminology (Glossary)</h2>
+        <div class="grid-2">
+          <input id="gloss-term" class="input" type="text" placeholder="English term (e.g. deadline)">
+          <input id="gloss-pref" class="input" type="text" placeholder="Preferred Hinglish">
+        </div>
+        <div class="row-between">
+          <label class="checkbox-label">
+            <input id="gloss-keep-en" type="checkbox" checked>
+            Keep natural English word
+          </label>
+          <button id="btn-save-gloss" class="btn btn-secondary" type="button">Add Term</button>
+        </div>
+        <ul id="glossary-list" class="simple-list"></ul>
+      </div>
+    </section>
+
+    <!-- TAB 3: STREAMING SUBTITLE ANALYZER -->
+    <section id="panel-subtitles" class="panel" role="tabpanel">
+      <div class="card">
+        <h2>Streaming Subtitle Processor (.SRT / .VTT)</h2>
+        <p class="hint">
+          Streams cues in bounded memory, detects scene breaks, extracts speakers, and tracks grammatical gender across speaker changes.
+        </p>
+        <label class="field-label" for="sub-file">Load .srt or .vtt file</label>
+        <input id="sub-file" class="input" type="file" accept=".srt,.vtt,text/plain">
+
+        <label class="field-label" for="sub-content">Or paste subtitle text</label>
+        <textarea id="sub-content" class="input textarea" rows="6" placeholder="1&#10;00:00:01,000 --> 00:00:03,000&#10;Meera: I am tired."></textarea>
+
+        <button id="btn-analyze-sub" class="btn btn-primary" type="button">Analyze Subtitles</button>
+      </div>
+
+      <div id="sub-results" class="card hidden">
+        <h2>Subtitle Analysis Summary</h2>
+        <div id="sub-summary" class="meta-grid"></div>
+        <div id="sub-preview-list" class="cue-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <span>Specialized EN → Roman Hinglish Engine Foundation · Zero External APIs</span>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

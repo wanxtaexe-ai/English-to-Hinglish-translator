@@ -1,0 +1,16 @@
+{
+  "name": "English to Roman Hinglish Translator",
+  "short_name": "Hinglish",
+  "description": "Lightweight, context- and gender-aware English to Roman Hinglish translator.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f6f8fa",
+  "theme_color": "#1e3a5f",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

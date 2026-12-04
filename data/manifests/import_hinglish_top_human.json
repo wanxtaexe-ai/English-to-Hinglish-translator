@@ -1,0 +1,30 @@
+{
+  "dataset": "hinglish_top_human",
+  "audit_status": "APPROVED_WITH_RESTRICTIONS",
+  "license": "Apache-2.0",
+  "source_url": "https://github.com/google-research-datasets/Hinglish-TOP-Dataset",
+  "files": {
+    "train": {
+      "path": "data/raw/hinglish_top_human/train.tsv",
+      "size_bytes": 852746,
+      "sha256": "8bcf9a01e467a97195631f1ec9983af27ef9a752b6d8f8537764e81814102360"
+    },
+    "validation": {
+      "path": "data/raw/hinglish_top_human/validation.tsv",
+      "size_bytes": 392544,
+      "sha256": "c713c7fb367713c3a5ed65b727d3d6329dd944f1032e786b06bcaedcf3cdc332"
+    },
+    "test": {
+      "path": "data/raw/hinglish_top_human/test.tsv",
+      "size_bytes": 1911894,
+      "sha256": "9f7bd4f80b15956143b4188a113981735264944ac825d6231b60cc2444533791"
+    },
+    "license": {
+      "path": "data/raw/hinglish_top_human/LICENSE.md",
+      "size_bytes": 10174,
+      "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+    }
+  },
+  "imported_rows": 10896,
+  "output_path": "data/processed/imported_hinglish_top_human.jsonl"
+}

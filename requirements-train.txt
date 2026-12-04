@@ -1,0 +1,11 @@
+# Optional dependencies ONLY for future GPU model training on external compute.
+# The core translator foundation, context engine, gender resolver, dataset validator,
+# evaluation suite, and mobile PWA require ZERO third-party packages (Python 3.11 stdlib only).
+
+torch>=2.2.0
+transformers>=4.44.0
+datasets>=2.20.0
+peft>=0.12.0
+accelerate>=0.33.0
+bitsandbytes>=0.43.0
+sentencepiece>=0.2.0

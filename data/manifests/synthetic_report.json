@@ -1,0 +1,24 @@
+{
+  "total_generated": 28,
+  "passed_qc": 28,
+  "quarantined_qc": 0,
+  "category_counts": {
+    "anime_dialogue": 3,
+    "arguments_confrontations": 5,
+    "casual_slang": 2,
+    "character_patterns": 1,
+    "context_dependent": 3,
+    "emotional_expression": 3,
+    "english_retention": 4,
+    "english_unchanged": 3,
+    "everyday_conversation": 11,
+    "formal_speech": 1,
+    "gender_agreement": 10,
+    "idioms_cultural": 2,
+    "multi_alternative": 5,
+    "romantic_dialogue": 2,
+    "sarcasm_teasing": 4,
+    "subtitle_dialogue": 4
+  },
+  "flag_counts": {}
+}

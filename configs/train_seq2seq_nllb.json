@@ -1,0 +1,20 @@
+{
+  "experiment_name": "hinglish-nllb-600m-seq2seq-v1",
+  "architecture_type": "seq2seq",
+  "base_model_id": "facebook/nllb-200-distilled-600M",
+  "training_format": "seq2seq",
+  "notes": "Compact encoder-decoder NMT option for fast batched subtitle translation and INT8 CTranslate2/ONNX deployment.",
+  "hyperparameters": {
+    "learning_rate": 0.00005,
+    "num_train_epochs": 5,
+    "per_device_train_batch_size": 8,
+    "gradient_accumulation_steps": 4,
+    "max_source_length": 512,
+    "max_target_length": 192,
+    "fp16": true
+  },
+  "export_target": {
+    "format": "ctranslate2_int8",
+    "min_gpu_vram_gb": 16
+  }
+}

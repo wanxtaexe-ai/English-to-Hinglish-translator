@@ -1,0 +1,21 @@
+{
+  "seed": 42,
+  "train_ratio": 0.8,
+  "val_ratio": 0.1,
+  "test_ratio": 0.1,
+  "total_records": 9825,
+  "total_clusters": 9386,
+  "split_counts": {
+    "train": 7861,
+    "validation": 982,
+    "test": 982
+  },
+  "exact_source_leaks": 0,
+  "group_id_leaks": 0,
+  "near_duplicate_source_leaks": 0,
+  "integrity_passed": true,
+  "limitations": [
+    "Single-turn voice-assistant queries without conversation IDs are grouped by source text & near-duplicate clusters; semantically distinct queries from the same intent domain may appear across splits.",
+    "Future multi-turn subtitle episodes must assign a shared episode/movie group_id to guarantee scene-level separation."
+  ]
+}

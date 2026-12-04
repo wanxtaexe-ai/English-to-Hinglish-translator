@@ -1,0 +1,7 @@
+{
+  "input": "data/processed/imported_hinglish_top_human.jsonl",
+  "output": "data/processed/normalized_hinglish_top_human.jsonl",
+  "total_rows": 10896,
+  "rows_normalized": 4309,
+  "rows_unchanged": 6587
+}

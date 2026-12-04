@@ -1,0 +1,22 @@
+{
+  "experiment_name": "hinglish-qwen2.5-1.5b-lora-v1",
+  "architecture_type": "causal_lora",
+  "base_model_id": "Qwen/Qwen2.5-1.5B-Instruct",
+  "training_format": "instruction",
+  "notes": "Recommended for idiomatic, tone- and gender-aware conversational Roman Hinglish. Export quantized GGUF/INT4 for lightweight serving or distill to compact mobile student.",
+  "hyperparameters": {
+    "learning_rate": 0.0002,
+    "num_train_epochs": 3,
+    "per_device_train_batch_size": 4,
+    "gradient_accumulation_steps": 8,
+    "max_seq_length": 768,
+    "lora_r": 16,
+    "lora_alpha": 32,
+    "lora_dropout": 0.05,
+    "bf16": true
+  },
+  "export_target": {
+    "format": "gguf_q4_k_m",
+    "min_gpu_vram_gb": 16
+  }
+}

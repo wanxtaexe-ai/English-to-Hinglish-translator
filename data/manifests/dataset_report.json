@@ -1,0 +1,187 @@
+{
+  "counts": {
+    "raw_imported_rows": 10896,
+    "unique_usable_rows": 9825,
+    "license_approved_rows": 9825,
+    "cleaned_rows": 9825,
+    "human_authored_rows": 9797,
+    "synthetic_rows": 28,
+    "human_reviewed_rows": 0,
+    "gold_standard_rows": 0,
+    "rejected_quarantined_rows": 1099
+  },
+  "target_progress_vs_100k_plan": {
+    "target_total": 100000,
+    "current_unique_usable": 9825,
+    "pct_of_target": 9.82,
+    "note": "Planning target only; numbers reflect actual validated rows on disk."
+  },
+  "breakdown": {
+    "by_source_dataset": {
+      "hinglish_top_human": 9797,
+      "project_synthetic_v1": 28
+    },
+    "by_source_type": {
+      "human": 9797,
+      "synthetic": 28
+    },
+    "by_context_type": {
+      "query": 9797,
+      "dialogue": 16,
+      "subtitle": 12
+    },
+    "by_quality_status": {
+      "cleaned": 9825
+    },
+    "by_split": {
+      "train": 7861,
+      "validation": 982,
+      "test": 982
+    },
+    "by_category_or_domain": {
+      "domain:alarm": 3462,
+      "domain:navigation": 3148,
+      "domain:weather": 3074,
+      "domain:reminder": 2962,
+      "domain:music": 1960,
+      "domain:timer": 1818,
+      "domain:messaging": 1690,
+      "domain:event": 1480,
+      "domain:conversational_subtitle_seed": 28,
+      "everyday_conversation": 11,
+      "gender_agreement": 10,
+      "arguments_confrontations": 5,
+      "multi_alternative": 5,
+      "sarcasm_teasing": 4,
+      "subtitle_dialogue": 4,
+      "english_retention": 4,
+      "english_unchanged": 3,
+      "anime_dialogue": 3,
+      "emotional_expression": 3,
+      "context_dependent": 3,
+      "casual_slang": 2,
+      "romantic_dialogue": 2,
+      "idioms_cultural": 2,
+      "character_patterns": 1,
+      "formal_speech": 1
+    }
+  },
+  "quarantine_summary": {
+    "by_stage": {
+      "deduplicate": 1085,
+      "validate": 14
+    },
+    "by_reason": {
+      "exact_duplicate": 1037,
+      "near_duplicate": 48,
+      "excessive_all_caps_target": 11,
+      "identical_long_source_target": 2,
+      "mojibake_detected": 1
+    }
+  },
+  "representative_samples": {
+    "hinglish_top_human": [
+      {
+        "id": "hinglish_top_human_f35e9d2fb5ae",
+        "source_text": "Set workout timer for 25 minutes.",
+        "target_text": "25 minutes ke liye workout timer lagaye",
+        "source_type": "human",
+        "context_type": "query",
+        "license": "Apache-2.0",
+        "split": "train"
+      },
+      {
+        "id": "hinglish_top_human_c6466d153f1a",
+        "source_text": "set my alarm for 6 am each sat",
+        "target_text": "har sat 6 am ke liye alarm set kare",
+        "source_type": "human",
+        "context_type": "query",
+        "license": "Apache-2.0",
+        "split": "train"
+      },
+      {
+        "id": "hinglish_top_human_969d46162333",
+        "source_text": "How long is my ride from Wisconsin to washington",
+        "target_text": "Meri Wisconsin se washington tak ki ride kitni lambi hai",
+        "source_type": "human",
+        "context_type": "query",
+        "license": "Apache-2.0",
+        "split": "train"
+      },
+      {
+        "id": "hinglish_top_human_9fee67d3d18d",
+        "source_text": "brief me with traffic today",
+        "target_text": "mujhe aaj traffic ke bare me batayen",
+        "source_type": "human",
+        "context_type": "query",
+        "license": "Apache-2.0",
+        "split": "train"
+      },
+      {
+        "id": "hinglish_top_human_bb42f7955d7f",
+        "source_text": "Send Joe a message",
+        "target_text": "Joe ko message bheje",
+        "source_type": "human",
+        "context_type": "query",
+        "license": "Apache-2.0",
+        "split": "train"
+      }
+    ],
+    "project_synthetic_v1": [
+      {
+        "id": "project_synthetic_v1_53aa73117465",
+        "source_text": "Oh great, another brilliant plan from you.",
+        "target_text": "Waah, ek aur brilliant plan tumhari taraf se.",
+        "source_type": "synthetic",
+        "context_type": "dialogue",
+        "license": "project-internal-synthetic",
+        "split": "train"
+      },
+      {
+        "id": "project_synthetic_v1_26aade92e7e1",
+        "source_text": "Stop making excuses and tell me the truth.",
+        "target_text": "Bahane banana band karo aur sach batao.",
+        "source_type": "synthetic",
+        "context_type": "subtitle",
+        "license": "project-internal-synthetic",
+        "split": "train"
+      },
+      {
+        "id": "project_synthetic_v1_4450c50d2148",
+        "source_text": "No way!",
+        "target_text": "No way!",
+        "source_type": "synthetic",
+        "context_type": "dialogue",
+        "license": "project-internal-synthetic",
+        "split": "train"
+      },
+      {
+        "id": "project_synthetic_v1_c78a1dae940d",
+        "source_text": "Please review the report before the evening meeting.",
+        "target_text": "Please shaam ki meeting se pehle report review kar lijiye.",
+        "source_type": "synthetic",
+        "context_type": "dialogue",
+        "license": "project-internal-synthetic",
+        "split": "train"
+      },
+      {
+        "id": "project_synthetic_v1_a136670129fc",
+        "source_text": "Seriously?",
+        "target_text": "Seriously?",
+        "source_type": "synthetic",
+        "context_type": "dialogue",
+        "license": "project-internal-synthetic",
+        "split": "train"
+      }
+    ]
+  },
+  "disk_usage_bytes": {
+    "raw": 3168361,
+    "processed": 46930570,
+    "synthetic": 27279,
+    "gold": 0,
+    "rejected": 1150204,
+    "manifests": 2981,
+    "total_bytes": 51279395
+  }
+}
