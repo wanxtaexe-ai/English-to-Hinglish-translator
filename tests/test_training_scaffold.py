@@ -48,6 +48,70 @@ class TestTrainingScaffold(unittest.TestCase):
         self.assertFalse(report["environment"]["can_execute_here"])
         self.assertTrue(report["environment"]["blockers"])
 
+    def test_anime_subtitle_workflow_prepare_and_assemble_with_qa(self) -> None:
+        from scripts.anime_subtitle_workflow import (
+            assemble_and_audit_subtitles,
+            prepare_subtitle_batches,
+        )
+
+        sample_srt = (
+            "1\n00:00:01,000 --> 00:00:03,000\nMikasa: Don't mess with me.\n\n"
+            "2\n00:00:03,500 --> 00:00:05,500\nMikasa: I am going home now.\n\n"
+            "3\n00:00:06,000 --> 00:00:08,000\nEren: Shut up!\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            srt_in = tmp_path / "ep01.srt"
+            srt_in.write_text(sample_srt, encoding="utf-8")
+            batch_dir = tmp_path / "batches"
+
+            manifest = prepare_subtitle_batches(
+                srt_in,
+                batch_dir,
+                series_title="Sample Anime",
+                episode_label="EP01",
+                batch_size=2,
+                character_genders={"Mikasa": "female", "Eren": "male"},
+            )
+            self.assertEqual(manifest["total_cues"], 3)
+            self.assertEqual(manifest["total_batches"], 2)
+            self.assertTrue((batch_dir / "batch_01_prompt.txt").exists())
+
+            # Clean Roman Hinglish + correct female gender passes all QA checks
+            good_json = tmp_path / "good.json"
+            good_json.write_text(
+                '[{"index":1,"hinglish":"Mujhse panga mat le."},'
+                '{"index":2,"hinglish":"Main ab ghar ja rahi hoon."},'
+                '{"index":3,"hinglish":"Chup kar!"}]',
+                encoding="utf-8",
+            )
+            good_qa = assemble_and_audit_subtitles(
+                srt_in,
+                good_json,
+                tmp_path / "ep01_hinglish.srt",
+                character_genders={"Mikasa": "female", "Eren": "male"},
+            )
+            self.assertTrue(good_qa["all_qa_checks_passed"])
+            self.assertTrue((tmp_path / "ep01_hinglish.srt").exists())
+
+            # Bad output (Devanagari leak + male verb for female Mikasa) must be flagged!
+            bad_json = tmp_path / "bad.json"
+            bad_json.write_text(
+                '[{"index":1,"hinglish":"मुझसे panga mat le."},'
+                '{"index":2,"hinglish":"Main ab ghar ja raha hoon."},'
+                '{"index":3,"hinglish":"Chup kar!"}]',
+                encoding="utf-8",
+            )
+            bad_qa = assemble_and_audit_subtitles(
+                srt_in,
+                bad_json,
+                tmp_path / "ep01_bad.srt",
+                character_genders={"Mikasa": "female", "Eren": "male"},
+            )
+            self.assertFalse(bad_qa["all_qa_checks_passed"])
+            self.assertEqual(len(bad_qa["roman_purity_failures"]), 1)
+            self.assertEqual(len(bad_qa["gender_grammar_warnings"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

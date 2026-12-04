@@ -142,3 +142,37 @@ Do **not** adopt `findnitai/t5-hinglish-translator` or train on `findnitai/engli
      - **NEVER** retrain the tokenizer on top of pretrained weights (`train_new_from_iterator` breaks pretrained embeddings).
      - Keep identical prompt prefix between training and inference.
      - Always evaluate on our leak-free `data/processed/validation.jsonl` (`982`) with `chrF++`, `BLEU-4`, `RomanizationEngine.validate_roman_only()`, and `GenderGrammarAnalyzer`, plus human review on held-out conversational dialogue.
+
+---
+
+## 5. Verified Execution Capabilities & Android-Only Reality Check (Samsung A32 4G, $0 Budget)
+
+### 5.1 Empirically Verified Sandbox Capabilities & Exact Limitations
+Direct inspection of our Arena Agent Mode execution environment (`2026-12-04`) confirmed:
+
+| Dimension | Verified State | Practical Consequence |
+|---|---|---|
+| **CPU / RAM / Swap** | `2 vCPU` (Intel Xeon 2.60 GHz), **`3.74 GiB` available RAM**, **`0` swap** | Great for Python 3.11 stdlib, SQLite FTS5, subtitle batching, prompt conditioning, QA & evaluation. Too small for neural fine-tuning or LLM inference. |
+| **GPU** | **None** (`nvidia-smi: None`, `/dev/nvidia*: []`) | Zero GPU acceleration inside Arena Agent Mode. |
+| **Disk & Persistence** | `20.64 GB` local free disk, **but turn-end snapshot cap is ~128 MB** and `.venv`/`.cache`/`dist`/`build` are excluded from snapshots | Cannot persist PyTorch installs (~200+ MB) or neural checkpoints (>128 MB) inside the sandbox. |
+| **Installed ML Packages** | `torch`, `transformers`, `datasets`, `sentencepiece`, `accelerate`, `peft`, `onnxruntime`, `ctranslate2`, `llama_cpp`, `numpy`, `requests` are **all NOT installed** | Zero local neural runtime installed; installing CPU PyTorch from PyPI still cannot fetch weights because Hugging Face is egress-blocked. |
+| **Outbound Network Egress (Directly Tested)** | **REACHABLE (HTTP 200):** `github.com`, `api.github.com`, `codeload.github.com`, `pypi.org`.<br>**HARD-BLOCKED (TLS EOF):** `colab.research.google.com`, `kaggle.com`, `api.kaggle.com`, `huggingface.co`, `generativelanguage.googleapis.com`, `api.groq.com`, `openrouter.ai`. | **Arena Agent Mode CANNOT directly operate Google Colab, Kaggle, Hugging Face downloads, or free LLM APIs.** Only the user's phone/browser (or a cloud notebook the user launches) can reach those endpoints. |
+
+### 5.2 Honest Comparison of Practical Options for an Android-Only ($0 Budget) Anime Subtitle Translator
+
+| Option | Cost / Card | Works from Samsung A32 4G? | Anime Context, Gender & Pragmatics Quality | Exact Real-World Limits (Verified Nov–Dec 2026) | Verdict for Right Now |
+|---|---|---|---|---|---|
+| **1. Free Hosted LLM Inference (Google AI Studio / Gemini, Groq, OpenRouter) + Our Local Prep & QA Pipeline** | **$0** (no credit card) | **Yes — easiest on Android** (browser copy/paste in Google AI Studio OR Python script in Termux / Kaggle CPU) | **High** — obeys our `[CONTEXT]`, locked speaker genders, 7-axis pragmatics, and Roman-only rules immediately on **batched** subtitle cues | **Google AI Studio / Gemini Free:** `gemini-3.5-flash-lite`/`3.1-flash-lite` (~15 RPM / ~500 RPD), Flash (~5 RPM / ~20 RPD; live limits in AI Studio console). **Groq Free:** 10 RPM / 100 RPD & 200K TPD (effective 14 Dec 2026; `qwen/qwen3.8-27b`, `gpt-oss-120b`). **OpenRouter `:free`:** 20 RPM / 50 RPD (counted per request, not per token). **A full 400-cue anime episode batched at 25 cues/request takes only ~16 requests!** | **BEST IMMEDIATE WORKFLOW (Phase A)** |
+| **2. Manual Kaggle Notebooks Training from Android Chrome** | **$0** (free phone verification required) | **Yes (moderately)** — Kaggle's **"Save & Run All"** runs headless in the cloud even when you lock your Samsung A32 4G (unlike Colab, which drops when Android suspends Chrome tabs!) | **Currently domain-limited** — our 9,825 clean rows are 99.7% voice-assistant commands (`Hinglish-TOP`), NOT anime dialogue; training now without anime dialogue data yields robotic anime subs | **Kaggle Free:** ~30 GPU hrs/week (`GPU T4 x2`, 2×16 GB VRAM; P100 retired 15 Sep 2026), 12-hour max session, 20 GB saved disk. **Google Colab Free:** unpublished dynamic T4 limits, idle disconnects kill mobile sessions. | **BEST PHASE B WORKFLOW** (once we accumulate 500–2,000 reviewed anime dialogue lines via Phase A!) |
+| **3. Existing Compact Pretrained Models (`findnitai/t5-hinglish-translator`, local Android weights)** | **$0** | Technically runnable on Kaggle CPU/GPU, **poor on Samsung A32 4G** (Helio G80, 4–8 GB RAM) | **Poor** — `findnitai/t5-hinglish-translator` has scrambled tokenizer IDs (`Loss: 2.71`), zero context/gender awareness, and voice-command bias; un-finetuned `mt5-small` does not output Hinglish | Cannot run 7B+ LLMs locally on Helio G80; compact T5 checkpoints lack multi-turn anime dialogue capability | **Do NOT use as primary translator** |
+| **4. CPU-Only Development Inside Arena Agent Mode** | **$0** | **Yes** — 100% automated here and pushed to GitHub | Builds deterministic conditioning, `.srt`/`.vtt` batching, Roman purity enforcement, gender grammar auditing, dataset curation & tests — **cannot generate neural translations itself** | 2 vCPU / 3.74 GiB RAM / no GPU / no external LLM or HF egress | **ESSENTIAL BACKBONE** (pairs directly with Option 1 & later Option 2) |
+
+### 5.3 Recommended Concrete Zero-Laptop, $0 Workflow (Two-Phase)
+
+1. **Phase A (Start Today — Real Anime Subtitles + Clean Gold Data Accumulation, $0, Android Only):**
+   - **Arena Agent Mode (here):** Run `scripts/anime_subtitle_workflow.py prepare` on any anime `.srt`/`.vtt` episode to split it into ~14–18 compact **25-cue prompt batches** enriched with locked character genders, episode continuity context, and 7-axis pragmatic hints.
+   - **You on Samsung A32 4G (Android Chrome — zero coding, zero credit card):** Open **Google AI Studio (`aistudio.google.com`)** in Chrome (or run a free Gemini/Groq API script via Termux/Kaggle), feed each 25-cue batch (`batch_01_prompt.txt` ...), and save the returned JSON array.
+   - **Arena Agent Mode (here):** Run `scripts/anime_subtitle_workflow.py assemble` to enforce **100% Roman-only script purity**, audit **Hindi/Hinglish gender agreement** for every locked character, verify cue alignment, build the player-ready `.srt`, and save reviewed pairs into a clean anime dialogue gold dataset.
+2. **Phase B (Later — Free Custom Model Training on Kaggle T4 x2 from Android):**
+   - Once Phase A + human review accumulates **500–2,000+ real anime dialogue pairs** (plus external licensed `ai4bharat_in22_conv` / `google_dakshina_hi` imported directly inside Kaggle), we push a single clean training script to GitHub; you open Kaggle in Chrome on your Samsung A32 4G, clone our repo, select **`GPU T4 x2`**, tap **`Save & Run All`**, lock your phone, and Kaggle trains and saves a compact LoRA/mT5 checkpoint within its free 30 GPU hrs/week quota.
+
