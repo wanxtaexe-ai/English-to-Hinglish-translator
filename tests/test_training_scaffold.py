@@ -32,6 +32,22 @@ class TestTrainingScaffold(unittest.TestCase):
                 self.assertEqual(report.dataset_summary["valid_records"], 1)
                 self.assertIn("speaker_gender=female", report.sample_formatted_prompt)
 
+    def test_t5_baseline_evaluator_dry_run_reports_blockers_and_contamination(self) -> None:
+        from scripts.evaluate_t5_baseline import run_evaluation
+
+        report = run_evaluation(
+            model_id="findnitai/t5-hinglish-translator",
+            test_file=Path("data/processed/test.jsonl"),
+            limit=25,
+            dry_run=True,
+        )
+        self.assertEqual(report["status"], "dry_run_only")
+        self.assertEqual(report["test_records_loaded"], 25)
+        self.assertIsNone(report["metrics"])
+        self.assertIn("CONTAMINATED_BY_UPSTREAM_TRAIN_OVERLAP", report["contamination_warning"])
+        self.assertFalse(report["environment"]["can_execute_here"])
+        self.assertTrue(report["environment"]["blockers"])
+
 
 if __name__ == "__main__":
     unittest.main()
