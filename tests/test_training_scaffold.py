@@ -126,6 +126,47 @@ class TestTrainingScaffold(unittest.TestCase):
             self.assertEqual(len(bad_qa["roman_purity_failures"]), 1)
             self.assertEqual(len(bad_qa["gender_grammar_warnings"]), 1)
 
+    def test_direct_en_to_hinglish_configs_backend_and_kaggle_dry_run(self) -> None:
+        from hinglish.domain.models import CompressedContextPacket, GenderConditioning, GenderState, StyleConfig
+        from hinglish.engine import DirectHinglishSeq2SeqBackend, format_direct_seq2seq_input
+        from scripts.train_direct_hinglish_kaggle import dry_run_direct_training
+
+        for cfg_path in (
+            Path("configs/train_direct_hinglish_mt5_small.json"),
+            Path("configs/train_direct_hinglish_flan_t5_small.json"),
+        ):
+            rep = dry_run_direct_training(cfg_path)
+            self.assertEqual(rep["translation_paradigm"], "direct_en_to_roman_hinglish_end_to_end")
+            self.assertTrue(rep["keep_original_pretrained_tokenizer"])
+            self.assertTrue(rep["forbid_intermediate_hindi_step"])
+            self.assertEqual(rep["splits"]["train_rows"], 7861)
+            self.assertEqual(rep["splits"]["validation_rows"], 982)
+            self.assertEqual(rep["splits"]["test_rows"], 982)
+            self.assertFalse(rep["environment"]["can_train_here"])
+
+        # Offline backend honestly reports unavailable when model_dir does not exist
+        backend = DirectHinglishSeq2SeqBackend(Path("/nonexistent/ct2_int8_model"))
+        self.assertFalse(backend.load())
+        self.assertFalse(backend.status().available)
+
+        prompt = format_direct_seq2seq_input(
+            "I won't let him die.",
+            CompressedContextPacket(
+                active_node_id="ep1",
+                scope_id="series1",
+                hierarchy_summaries={"episode": "Rias protecting Issei"},
+            ),
+            GenderConditioning(
+                speaker_gender=GenderState.FEMALE,
+                addressee_gender=GenderState.MALE,
+                neutral_preferred=False,
+            ),
+            StyleConfig(),
+        )
+        self.assertIn("translate en to hi-Latn:", prompt)
+        self.assertIn("spk=female", prompt)
+        self.assertIn("I won't let him die.", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

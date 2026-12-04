@@ -1,0 +1,44 @@
+{
+  "experiment_name": "direct_en_to_hinglish_mt5_small_v1",
+  "architecture_type": "seq2seq",
+  "translation_paradigm": "direct_en_to_roman_hinglish_end_to_end",
+  "base_model_id": "google/mt5-small",
+  "base_model_license": "Apache-2.0",
+  "training_format": "seq2seq_tagged",
+  "keep_original_pretrained_tokenizer": true,
+  "forbid_intermediate_hindi_step": true,
+  "target_script": "Latn",
+  "task_prefix": "translate en to hi-Latn: ",
+  "data_splits": {
+    "train": "data/processed/train.jsonl",
+    "validation": "data/processed/validation.jsonl",
+    "test": "data/processed/test.jsonl"
+  },
+  "hyperparameters": {
+    "max_source_length": 256,
+    "max_target_length": 128,
+    "num_train_epochs": 5,
+    "per_device_train_batch_size": 16,
+    "per_device_eval_batch_size": 32,
+    "gradient_accumulation_steps": 2,
+    "learning_rate": 3e-4,
+    "warmup_ratio": 0.08,
+    "weight_decay": 0.01,
+    "label_smoothing_factor": 0.05,
+    "fp16": false,
+    "bf16": false,
+    "seed": 42,
+    "num_beams": 4
+  },
+  "export_target": {
+    "format": "ctranslate2_int8",
+    "quantization": "int8",
+    "estimated_size_mb": 200,
+    "offline_mobile_ready": true
+  },
+  "notes": [
+    "Direct single-pass English -> Roman Hinglish Seq2Seq model (NO Devanagari Hindi intermediate step).",
+    "Uses fp32 on T4 GPU because google/mt5-small can overflow under fp16; keeps original 250k multilingual SentencePiece tokenizer intact.",
+    "Designed to run headlessly via Kaggle free GPU T4 x2 ('Save & Run All') with zero API keys."
+  ]
+}

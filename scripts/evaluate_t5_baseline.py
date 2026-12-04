@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
 
 from hinglish.domain.models import (
     CompressedContextPacket,
+    EngineCapabilities,
     EngineStatus,
     GenderConditioning,
     StyleConfig,
@@ -84,12 +85,20 @@ class T5Seq2SeqBackend(ModelBackend):
     def status(self) -> EngineStatus:
         return EngineStatus(
             available=self.is_available,
-            backend_name=f"hf_seq2seq:{self.model_id}",
-            model_name=self.model_id,
-            detail=(
+            status_code="ready" if self.is_available else "model_unavailable",
+            message=(
                 "Diagnostic single-sentence T5 Seq2Seq backend loaded (ignores context/gender/pragmatics)."
                 if self.is_available
                 else "T5Seq2SeqBackend weights are not loaded in this runtime."
+            ),
+            capabilities=EngineCapabilities(
+                supports_translation=self.is_available,
+                supports_batch=False,
+                supports_alternatives=self.is_available,
+                supports_context_conditioning=False,
+                supports_gender_conditioning=False,
+                model_name=self.model_id,
+                backend_type="hf_seq2seq_diagnostic",
             ),
         )
 
