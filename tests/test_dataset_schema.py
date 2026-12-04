@@ -79,6 +79,15 @@ class TestDatasetSchema(unittest.TestCase):
         self.assertEqual(DATASET_REGISTRY["hinglish_top_human"].license, "Apache-2.0")
         self.assertEqual(DATASET_REGISTRY["phinc"].audit_status, AuditStatus.APPROVED_WITH_RESTRICTIONS)
         self.assertFalse(DATASET_REGISTRY["phinc"].import_allowed_by_default)
+        # Addendum shortlist audit gates
+        self.assertEqual(
+            DATASET_REGISTRY["mendeley_hinglish_v3"].audit_status,
+            AuditStatus.REJECTED,
+        )
+        self.assertFalse(DATASET_REGISTRY["mendeley_hinglish_v3"].import_allowed_by_default)
+        for key in ("hinge", "calcs2021_lince", "wmt22_mixmt"):
+            self.assertEqual(DATASET_REGISTRY[key].audit_status, AuditStatus.RESEARCH_ONLY)
+            self.assertFalse(DATASET_REGISTRY[key].import_allowed_by_default)
 
     def test_subtitle_bridge_preserves_order_and_null_speaker_when_absent(self) -> None:
         srt = """1
