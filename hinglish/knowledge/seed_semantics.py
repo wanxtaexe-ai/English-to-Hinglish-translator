@@ -34,13 +34,21 @@ def seed_semantics_and_context(store: KnowledgeStore) -> None:
         ("ent_relic", "cursed relic", "object", "dom_obj_artifacts", ["glowing", "ancient", "dangerous", "supernatural"], ["unknown_energy", "stone"], ["seal", "awaken", "steal", "destroy"], ["supernatural_awakening", "battle"], ["shraapit", "khatarnak", "purana"], ["relic", "shraapit cheez", "artifact"]),
     ]
     for e in entities:
+        cid = f"con_world_{e[0]}"
+        store.upsert_concept(
+            concept_id=cid,
+            label=e[1],
+            domain_id=e[3],
+            concept_type=e[2],
+            description=f"World-knowledge concept for {e[1]} ({e[2]})",
+        )
         store.execute(
             """
             INSERT OR REPLACE INTO world_entities
             (entity_id, name, entity_type, domain_id, concept_id, properties_json, materials_json, afforded_actions_json, possible_events_json, descriptors_json, hinglish_terms_json, source_id)
-            VALUES (?,?,?,?,NULL,?,?,?,?,?,?,?)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
             """,
-            (e[0], e[1], e[2], e[3], _j(e[4]), _j(e[5]), _j(e[6]), _j(e[7]), _j(e[8]), _j(e[9]), PROV_LING),
+            (e[0], e[1], e[2], e[3], cid, _j(e[4]), _j(e[5]), _j(e[6]), _j(e[7]), _j(e[8]), _j(e[9]), PROV_LING),
         )
 
     world_rels = [
@@ -73,22 +81,22 @@ def seed_semantics_and_context(store: KnowledgeStore) -> None:
         ("emo_happiness", "happiness", "positive",
          {"0": "Neutral", "1": "Mildly pleased", "2": "Content / glad", "3": "Clearly happy", "4": "Delighted / overjoyed", "5": "Ecstatic"},
          ["khush", "mast", "maza aa gaya", "dil khush ho gaya"],
-         ["happy", "glad", "awesome", "yay", "delighted", "thrilled", "wonderful"],
+         ["happy", "glad", "awesome", "yay", "delighted", "thrilled", "wonderful", "hilarious", "laughing", "smiling"],
          ["pleased", "glad", "happy", "overjoyed"]),
         ("emo_sadness", "sadness", "distress",
          {"0": "Neutral", "1": "Mildly down", "2": "Upset / gloomy", "3": "Clearly sad", "4": "Deep sorrow / heartbreak", "5": "Devastated grief"},
          ["udaas", "dukh", "dil toot gaya", "rona aa raha"],
-         ["sad", "heartbroken", "crying", "miserable", "grief", "devastated", "miss you"],
+         ["sad", "heartbroken", "crying", "miserable", "grief", "devastated", "miss you", "missed you"],
          ["down", "upset", "sad", "heartbroken", "grief"]),
         ("emo_fear", "fear", "threat_response",
          {"0": "Calm", "1": "Uneasy", "2": "Nervous / worried", "3": "Scared", "4": "Terrified / panicking", "5": "Paralyzing dread (khauf)"},
          ["dar", "ghabrahat", "khauf", "jaan nikal gayi"],
-         ["scared", "afraid", "terrified", "panic", "horror", "please don't", "help me"],
+         ["scared", "afraid", "terrified", "panic", "horror", "please don't", "help me", "danger", "run"],
          ["uneasy", "nervous", "scared", "terrified", "dread"]),
         ("emo_affection", "affection", "relational",
          {"0": "Neutral", "1": "Warm / friendly", "2": "Fond / caring", "3": "Deep affection", "4": "Tender devotion", "5": "Overwhelming love"},
          ["pyaar", "apnapan", "dhyan rakhna", "meri jaan"],
-         ["care about you", "love you", "sweet", "dear", "fond", "adore", "warm"],
+         ["care about you", "love you", "sweet", "dear", "fond", "adore", "warm", "missed you", "miss you"],
          ["warm", "fond", "affectionate", "devoted"]),
         ("emo_attraction", "attraction", "romantic",
          {"0": "None", "1": "Noticing charm", "2": "Flirtatious interest", "3": "Strong crush / pull", "4": "Magnetic infatuation", "5": "Consuming captivation"},
@@ -103,7 +111,7 @@ def seed_semantics_and_context(store: KnowledgeStore) -> None:
         ("emo_frustration", "frustration", "stress",
          {"0": "Calm", "1": "Mildly bothered", "2": "Exasperated", "3": "Fed up (tang)", "4": "At breaking point", "5": "Total meltdown"},
          ["tang aa gaya", "pak gaya", "kya musibat hai", "had hai yaar"],
-         ["frustrated", "fed up", "sick of", "ugh", "why won't", "impossible", "again?!"],
+         ["frustrated", "fed up", "sick of", "ugh", "why won't", "impossible", "again?!", "annoyed", "sigh"],
          ["bothered", "exasperated", "fed_up", "breaking_point"]),
         ("emo_excitement", "excitement", "high_arousal",
          {"0": "Calm", "1": "Interested", "2": "Eager", "3": "Hyped / pumped", "4": "Thrilled", "5": "Explosive euphoria"},
@@ -123,7 +131,7 @@ def seed_semantics_and_context(store: KnowledgeStore) -> None:
         ("emo_sarcasm", "sarcasm", "ironic",
          {"0": "Literal", "1": "Dry wit", "2": "Playful irony", "3": "Pointed sarcasm", "4": "Biting mockery", "5": "Venomous derision"},
          ["wah bhai wah", "kya baat hai", "bada aaya", "haan bilkul"],
-         ["oh great", "yeah right", "genius", "brilliant job", "sure", "wow unbelievable"],
+         ["oh great", "yeah right", "genius", "brilliant job", "sure", "wow unbelievable", "sarcastic", "passive aggressive"],
          ["dry_wit", "irony", "pointed_sarcasm", "biting_mockery"]),
         ("emo_suspicion", "suspicion", "vigilance",
          {"0": "Trusting", "1": "Curious doubt", "2": "Skeptical", "3": "Suspicious (shak)", "4": "Accusatory distrust", "5": "Paranoid conviction"},

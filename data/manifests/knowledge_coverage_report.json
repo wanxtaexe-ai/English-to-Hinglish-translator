@@ -1,10 +1,10 @@
 {
-  "generated_at": "2026-12-04T21:21:12.570022+00:00",
+  "generated_at": "2026-12-04T21:39:12.985140+00:00",
   "database_path": "data/hinglish_knowledge.sqlite3",
   "table_counts": {
     "provenance_sources": 7,
     "semantic_domains": 54,
-    "concepts": 166,
+    "concepts": 180,
     "lexical_entries": 132,
     "word_senses": 167,
     "sense_translations": 167,
@@ -14,7 +14,7 @@
     "grammar_rules": 11,
     "phonology_units": 26,
     "romanization_variants": 28,
-    "expressions": 45,
+    "expressions": 52,
     "expression_ladders": 8,
     "world_entities": 14,
     "world_relations": 10,
@@ -29,8 +29,8 @@
   },
   "audit": {
     "all_passed": true,
-    "checks_passed": 9,
-    "checks_total": 9,
+    "checks_passed": 12,
+    "checks_total": 12,
     "checks": {
       "provenance_license_gate": {
         "passed": true,
@@ -94,6 +94,21 @@
       "sqlite_foreign_key_integrity": {
         "passed": true,
         "violation_count": 0
+      },
+      "fts5_index_sync": {
+        "passed": true,
+        "mismatches": []
+      },
+      "graph_connectedness": {
+        "passed": true,
+        "orphan_concepts": 0,
+        "lexemes_without_senses": 0,
+        "senses_without_translations": 0,
+        "world_entities_without_concept": 0
+      },
+      "json_cross_reference_integrity": {
+        "passed": true,
+        "dangling_references": []
       }
     }
   },
@@ -105,15 +120,15 @@
   "expressions_by_type": {
     "apology": 1,
     "compliment": 1,
-    "discourse_marker": 1,
+    "discourse_marker": 3,
     "erotic": 1,
     "explicit_adult": 1,
-    "fixed_expression": 5,
+    "fixed_expression": 8,
     "flirting": 1,
-    "idiom": 11,
+    "idiom": 12,
     "insult": 7,
     "interjection": 2,
-    "phrasal_verb": 2,
+    "phrasal_verb": 3,
     "proverb": 1,
     "reassurance": 1,
     "romance": 1,
@@ -124,7 +139,7 @@
     "warning": 1
   },
   "expressions_by_profanity_level": {
-    "0": 33,
+    "0": 40,
     "1": 1,
     "2": 5,
     "3": 2,
@@ -205,7 +220,7 @@
       "quality_notes": "",
       "url": "https://huggingface.co/datasets/ai4bharat/BPCC",
       "review_status": "unreviewed",
-      "created_at": "2026-12-04T21:21:12+00:00"
+      "created_at": "2026-12-04T21:39:12+00:00"
     },
     {
       "source_id": "prov_ai4bharat_in22_conv",
@@ -222,7 +237,7 @@
       "quality_notes": "",
       "url": "https://huggingface.co/datasets/ai4bharat/IN22-Conv",
       "review_status": "unreviewed",
-      "created_at": "2026-12-04T21:21:12+00:00"
+      "created_at": "2026-12-04T21:39:12+00:00"
     },
     {
       "source_id": "prov_google_dakshina_hi",
@@ -239,7 +254,7 @@
       "quality_notes": "",
       "url": "https://github.com/google-research-datasets/dakshina",
       "review_status": "unreviewed",
-      "created_at": "2026-12-04T21:21:12+00:00"
+      "created_at": "2026-12-04T21:39:12+00:00"
     },
     {
       "source_id": "prov_hinglish_top_human",
@@ -256,7 +271,7 @@
       "quality_notes": "",
       "url": "https://github.com/google-research-datasets/Hinglish-TOP-Dataset",
       "review_status": "auto_validated",
-      "created_at": "2026-12-04T21:21:12+00:00"
+      "created_at": "2026-12-04T21:39:12+00:00"
     },
     {
       "source_id": "prov_opus_tatoeba_en_hi",
@@ -273,7 +288,7 @@
       "quality_notes": "",
       "url": "https://object.pouta.csc.fi/OPUS-Tatoeba/v2026-07-08/moses/en-hi.txt.zip",
       "review_status": "unreviewed",
-      "created_at": "2026-12-04T21:21:12+00:00"
+      "created_at": "2026-12-04T21:39:12+00:00"
     },
     {
       "source_id": "prov_project_linguistics_v1",
@@ -290,7 +305,7 @@
       "quality_notes": "Structured, normalized, and validated by automated governance checks.",
       "url": "",
       "review_status": "auto_validated",
-      "created_at": "2026-12-04T21:21:12+00:00"
+      "created_at": "2026-12-04T21:39:12+00:00"
     },
     {
       "source_id": "prov_project_pilot_synthetic_v1",
@@ -307,7 +322,7 @@
       "quality_notes": "Generated via compositional linguistic planner and audited by automated QC validator.",
       "url": "",
       "review_status": "unreviewed",
-      "created_at": "2026-12-04T21:21:12+00:00"
+      "created_at": "2026-12-04T21:39:12+00:00"
     }
   ],
   "honest_gaps_and_next_steps": [

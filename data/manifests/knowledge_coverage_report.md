@@ -1,8 +1,8 @@
 # Hinglish Linguistic & Contextual Knowledge Base — Coverage & Provenance Report
 
-- **Generated (UTC):** `2026-12-04T21:21:12.570022+00:00`
+- **Generated (UTC):** `2026-12-04T21:39:12.985140+00:00`
 - **Database:** `data/hinglish_knowledge.sqlite3`
-- **Integrity & Governance Audit:** `PASS` (`9/9` checks passed)
+- **Integrity & Governance Audit:** `PASS` (`12/12` checks passed)
 
 ## 1. Resource Family Counts (Exact SQLite Row Counts)
 
@@ -10,7 +10,7 @@
 |---|---:|
 | `provenance_sources` | 7 |
 | `semantic_domains` | 54 |
-| `concepts` | 166 |
+| `concepts` | 180 |
 | `lexical_entries` | 132 |
 | `word_senses` | 167 |
 | `sense_translations` | 167 |
@@ -20,7 +20,7 @@
 | `grammar_rules` | 11 |
 | `phonology_units` | 26 |
 | `romanization_variants` | 28 |
-| `expressions` | 45 |
+| `expressions` | 52 |
 | `expression_ladders` | 8 |
 | `world_entities` | 14 |
 | `world_relations` | 10 |
@@ -53,7 +53,7 @@
 
 | Profanity Level | Expression Count |
 |---|---:|
-| Level 0 | 33 |
+| Level 0 | 40 |
 | Level 1 | 1 |
 | Level 2 | 5 |
 | Level 3 | 2 |

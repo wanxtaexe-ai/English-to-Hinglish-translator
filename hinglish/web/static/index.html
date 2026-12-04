@@ -90,6 +90,16 @@
               </select>
             </div>
             <div>
+              <label class="field-label" for="intensity-pref">Emotional Intensity</label>
+              <select id="intensity-pref" class="input">
+                <option value="preserve">Preserve Source Intensity</option>
+                <option value="softer">Softer (-1)</option>
+                <option value="stronger">Stronger (+1)</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
               <label class="field-label" for="register-override">Register Override</label>
               <select id="register-override" class="input">
                 <option value="auto">Auto (Context-Driven)</option>
@@ -100,8 +110,6 @@
                 <option value="poetic">Poetic (Urdu-leaning)</option>
               </select>
             </div>
-          </div>
-          <div class="grid-2">
             <div>
               <label class="field-label" for="situation-hint">Situation Hint</label>
               <select id="situation-hint" class="input">
@@ -115,10 +123,10 @@
                 <option value="speaking_under_pressure">Office / Under Pressure</option>
               </select>
             </div>
-            <div>
-              <label class="field-label" for="emotion-hint">Emotion / Context Cue</label>
-              <input id="emotion-hint" class="input" type="text" placeholder="e.g. sarcastic, crying, playful">
-            </div>
+          </div>
+          <div>
+            <label class="field-label" for="emotion-hint">Emotion / Context Cue</label>
+            <input id="emotion-hint" class="input" type="text" placeholder="e.g. sarcastic, crying, playful, tea boiling">
           </div>
         </details>
 

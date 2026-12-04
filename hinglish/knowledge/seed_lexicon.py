@@ -607,7 +607,7 @@ def seed_multilingual_lexicon(store: KnowledgeStore) -> None:
                 "domain_id": "dom_romance_intimacy",
                 "register": "informal",
                 "definition": "Sexually or physically very attractive",
-                "cues": ["looks", "guy", "girl", "dress", "crush", "date", "flirt", "so hot"],
+                "cues": ["looks", "guy", "girl", "dress", "crush", "date", "flirt", "so hot", "attractive", "gorgeous", "kiss", "intimate", "handsome", "stunning", "romantic"],
                 "translations": [{"hinglish": "hot / kaafi attractive", "hi_rom": "hot", "keep_en": True, "alts": ["bahut hot lag rahi hai", "killer look"]}],
             },
             {
@@ -903,6 +903,33 @@ def seed_multilingual_lexicon(store: KnowledgeStore) -> None:
         ("dhak-dhak", "hi", "onomatopoeia", "dom_body_sensations", "Deva", "धक-धक", "dhak-dhak", [], "Indo-Aryan", ["hi", "ur", "hi-Latn"], True, None, "informal", "conversational", "Onomatopoeia for pounding heart (nervousness, fear, or excitement)", "thump-thump (heartbeat)"),
     ]
 
+    _SHARED_UR_TO_DEVA = {
+        "waqt": "वक़्त",
+        "dost": "दोस्त",
+        "dushman": "दुश्मन",
+        "gussa": "ग़ुस्सा",
+        "naraaz": "नाराज़",
+        "zindagi": "ज़िंदगी",
+        "duniya": "दुनिया",
+        "shukriya": "शुक्रिया",
+        "maafi": "माफ़ी",
+        "yaqeen": "यक़ीन",
+        "khabar": "ख़बर",
+        "mushkil": "मुश्किल",
+        "aasaan": "आसान",
+        "khamosh": "ख़ामोश",
+        "khauf": "ख़ौफ़",
+        "mohabbat": "मोहब्बत",
+        "ishq": "इश्क़",
+        "dil": "दिल",
+        "waada": "वादा",
+        "kasam": "क़सम",
+        "insaaf": "इंसाफ़",
+        "shak": "शक",
+        "farq": "फ़र्क़",
+        "zaroori": "ज़रूरी",
+    }
+
     for item in indic_words:
         (form, lang, pos, dom, script, native, rom, alts, orig, usage, shared, gender, formal, reg, desc, en_eq) = item
         _add_word(
@@ -932,7 +959,7 @@ def seed_multilingual_lexicon(store: KnowledgeStore) -> None:
                     "translations": [
                         {
                             "en": en_eq,
-                            "hi_deva": native if script == "Deva" else None,
+                            "hi_deva": native if script == "Deva" else _SHARED_UR_TO_DEVA.get(form),
                             "ur_arab": native if script == "Arab" else None,
                             "hi_rom": rom if ("hi" in usage) else None,
                             "ur_rom": rom if ("ur" in usage) else None,

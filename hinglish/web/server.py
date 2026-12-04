@@ -27,6 +27,23 @@ from hinglish.subtitles import iter_subtitle_cues
 
 STATIC_DIR = Path(__file__).parent / "static"
 MAX_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB hard limit for low-RAM mobile safety
+MAX_ANALYSIS_CHARS = 10_000
+VALID_PROFANITY_MODES = frozenset({"preserve", "soften", "clean"})
+VALID_INTENSITY_PREFS = frozenset({"preserve", "softer", "stronger"})
+VALID_REGISTER_OVERRIDES = frozenset({"auto", "casual", "polite", "formal", "dramatic", "poetic", "neutral", "slang", "romantic"})
+
+
+def _validate_advanced_controls(body: dict[str, Any]) -> tuple[str, str, str]:
+    prof = str(body.get("profanity_mode", "preserve")).strip().lower()
+    inten = str(body.get("intensity_preference", "preserve")).strip().lower()
+    reg = str(body.get("register_override", "auto")).strip().lower()
+    if prof not in VALID_PROFANITY_MODES:
+        raise ValueError(f"Invalid profanity_mode '{prof}'. Allowed: {sorted(VALID_PROFANITY_MODES)}")
+    if inten not in VALID_INTENSITY_PREFS:
+        raise ValueError(f"Invalid intensity_preference '{inten}'. Allowed: {sorted(VALID_INTENSITY_PREFS)}")
+    if reg not in VALID_REGISTER_OVERRIDES:
+        raise ValueError(f"Invalid register_override '{reg}'. Allowed: {sorted(VALID_REGISTER_OVERRIDES)}")
+    return prof, inten, reg
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
@@ -299,14 +316,18 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 if not text:
                     self._send_error_json("text is required")
                     return
+                if len(text) > MAX_ANALYSIS_CHARS:
+                    self._send_error_json(f"text exceeds maximum length of {MAX_ANALYSIS_CHARS} characters")
+                    return
+                prof_mode, inten_pref, reg_over = _validate_advanced_controls(body)
                 plan = pipeline.linguistic_planner.analyze(
                     source_text=text,
                     emotion_hint=str(body.get("emotion_hint", "")).strip(),
                     situation_hint=(str(body.get("situation_hint", "")).strip() or None),
                     environment_hint=(str(body.get("environment_hint", "")).strip() or None),
-                    profanity_mode=str(body.get("profanity_mode", "preserve")).lower(),
-                    intensity_preference=str(body.get("intensity_preference", "preserve")).lower(),
-                    register_override=str(body.get("register_override", "auto")).lower(),
+                    profanity_mode=prof_mode,
+                    intensity_preference=inten_pref,
+                    register_override=reg_over,
                 )
                 self._send_json(plan)
                 return
@@ -320,6 +341,10 @@ class _RequestHandler(BaseHTTPRequestHandler):
         if not source_text:
             self._send_error_json("source_text is required")
             return
+        if len(source_text) > MAX_ANALYSIS_CHARS:
+            self._send_error_json(f"source_text exceeds maximum length of {MAX_ANALYSIS_CHARS} characters")
+            return
+        prof_mode, inten_pref, reg_over = _validate_advanced_controls(body)
 
         exp_spk_raw = body.get("explicit_speaker_gender")
         exp_addr_raw = body.get("explicit_addressee_gender")
@@ -343,9 +368,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
             emotion_hint=str(body.get("emotion_hint", "")).strip(),
             style=style,
             record_turn=bool(body.get("record_turn", False)),
-            profanity_mode=str(body.get("profanity_mode", "preserve")).lower(),
-            intensity_preference=str(body.get("intensity_preference", "preserve")).lower(),
-            register_override=str(body.get("register_override", "auto")).lower(),
+            profanity_mode=prof_mode,
+            intensity_preference=inten_pref,
+            register_override=reg_over,
             situation_hint=(str(body.get("situation_hint", "")).strip() or None),
             environment_hint=(str(body.get("environment_hint", "")).strip() or None),
         )

@@ -864,17 +864,22 @@ class KnowledgeStore:
                 params.append(language_id)
             rows = self._conn.execute(
                 f"""
-                SELECT * FROM lexical_entries
+                SELECT DISTINCT l.* FROM lexical_entries l
+                LEFT JOIN word_senses ws ON ws.lex_id = l.lex_id
+                LEFT JOIN sense_translations st ON st.sense_id = ws.sense_id
                 WHERE (
-                    LOWER(preferred_form) = ?
-                    OR LOWER(COALESCE(romanization, '')) = ?
-                    OR COALESCE(native_script_form, '') = ?
-                    OR LOWER(alt_forms_json) LIKE ?
+                    LOWER(l.preferred_form) = ?
+                    OR LOWER(COALESCE(l.romanization, '')) = ?
+                    OR COALESCE(l.native_script_form, '') = ?
+                    OR REPLACE(COALESCE(l.native_script_form, ''), '़', '') = ?
+                    OR REPLACE(COALESCE(st.hindi_deva, ''), '़', '') = ?
+                    OR COALESCE(st.urdu_arab, '') = ?
+                    OR LOWER(l.alt_forms_json) LIKE ?
                 )
-                {lang_clause}
-                ORDER BY confidence DESC, lex_id ASC
+                {lang_clause.replace('language_id', 'l.language_id')}
+                ORDER BY l.confidence DESC, l.lex_id ASC
                 """,
-                params,
+                [q_lower, q_lower, q, q.replace("\u093c", ""), q.replace("\u093c", ""), q, f'%"{q_lower}"%'] + ([language_id] if language_id else []),
             ).fetchall()
             return [self._hydrate_lexical_entry(r) for r in rows]
 

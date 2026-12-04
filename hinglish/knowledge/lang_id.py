@@ -28,6 +28,9 @@ _CORE_EN = frozenset({
     "line", "scene", "damn", "hell", "shut", "crazy", "stupid", "idiot", "fool",
     "minute", "minutes", "awesome", "ground", "match", "ready", "office", "report",
     "reschedule", "client", "battery", "episode", "series", "season", "text", "message",
+    "send", "document", "road", "near", "before", "after", "monday", "tuesday", "friday",
+    "tomorrow", "yesterday", "today", "fine", "whatever", "crazy", "mess", "missed",
+    "killing", "kill", "out", "away", "alone", "leave",
 })
 
 _CORE_HI_UR_SHARED = frozenset({
@@ -50,6 +53,9 @@ _CORE_HI_UR_SHARED = frozenset({
     "dar", "darr", "chup", "ruk", "ruko", "bata", "batao", "mat", "bilkul", "zaroor",
     "shayad", "kyunki", "kyuki", "agar", "jab", "tab", "pehle", "baad", "zyada", "jyada",
     "kam", "bada", "chhota", "naya", "purana", "sahi", "galat",
+    "apna", "apni", "apne", "chahiye", "baar", "chuka", "chuki", "chuke",
+    "aaiye", "jaiye", "kijiye", "dijiye", "lijiye", "nibhaiye", "milte", "nikal",
+    "pahunch", "rahega", "rahegi", "jayega", "jayegi", "is", "us", "in", "un",
 })
 
 _CORE_HI_SPECIFIC = frozenset({
@@ -76,7 +82,7 @@ _CORE_UR_SPECIFIC = frozenset({
 
 # Words that legitimately exist in English AND Roman Hindi/Urdu (context-disambiguated!)
 _AMBIGUOUS_TOKENS = frozenset({
-    "me", "to", "do", "ho", "hi", "no", "so", "in", "he", "the", "are", "her",
+    "me", "to", "do", "ho", "hi", "no", "so", "in", "is", "us", "he", "the", "are", "her",
     "main", "par", "hum", "bar", "bus", "car", "log", "man", "mat", "sun", "kal",
     "dil", "sir", "ya", "na", "ha", "chal", "kam", "jab", "tab", "pal", "ram", "dam",
 })
@@ -151,7 +157,7 @@ class MultiLevelLanguageIdentifier:
         is_ur = low in _CORE_UR_SPECIFIC or "ur" in kb_tags
         is_shared = low in _CORE_HI_UR_SHARED or "hi_ur_shared" in kb_tags or (is_hi and is_ur)
 
-        if low in _AMBIGUOUS_TOKENS and is_en and (is_shared or is_hi or is_ur):
+        if low in _AMBIGUOUS_TOKENS:
             return {"token": tok, "script": "Latn", "lang": "ambiguous", "candidates": ["en", "hi_ur_shared"], "ambiguous": True}
         if is_ur and not is_hi and not is_shared and not is_en:
             return {"token": tok, "script": "Latn", "lang": "ur", "ambiguous": False}
@@ -172,7 +178,7 @@ class MultiLevelLanguageIdentifier:
         raw_tokens = _TOKEN_RE.findall(text)
         token_info = [self._classify_token(t) for t in raw_tokens]
 
-        # Resolve context-ambiguous tokens (e.g., "the", "me", "to", "main", "do") from surrounding non-ambiguous neighbors
+        # Resolve context-ambiguous tokens (e.g., "the", "me", "to", "main", "do", "is") from neighbors and sentence ratio
         non_ambig_indic = sum(1 for t in token_info if t["lang"] in ("hi", "ur", "hi_ur_shared"))
         non_ambig_en = sum(1 for t in token_info if t["lang"] == "en")
         for idx, t in enumerate(token_info):
@@ -181,7 +187,11 @@ class MultiLevelLanguageIdentifier:
             left_lang = token_info[idx - 1]["lang"] if idx > 0 else None
             right_lang = token_info[idx + 1]["lang"] if idx + 1 < len(token_info) else None
             neighbors = {left_lang, right_lang}
-            if neighbors & {"hi", "ur", "hi_ur_shared"} and not (neighbors & {"en"}):
+            if non_ambig_indic == 0 and non_ambig_en > 0:
+                t["lang"] = "en"
+            elif non_ambig_en == 0 and non_ambig_indic > 0:
+                t["lang"] = "hi_ur_shared"
+            elif neighbors & {"hi", "ur", "hi_ur_shared"} and not (neighbors & {"en"}):
                 t["lang"] = "hi_ur_shared"
             elif neighbors & {"en"} and not (neighbors & {"hi", "ur", "hi_ur_shared"}):
                 t["lang"] = "en"

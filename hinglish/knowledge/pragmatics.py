@@ -112,8 +112,13 @@ class PragmaticAnalyzer:
         self,
         text: str,
         context_text: str = "",
+        token_langs: dict[str, str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Identify known lexical items in `text` and disambiguate polysemous words using contextual cues."""
+        """Identify known lexical items in `text` and disambiguate polysemous words using contextual cues.
+
+        Respects token-level language identification so English homographs (e.g. 'me', 'to', 'main', 'par')
+        do not falsely match Hindi/Urdu lexical entries.
+        """
         combined = f"{text} {context_text}".lower()
         tokens = _WORD_RE.findall(text.lower())
         seen_lex: set[str] = set()
@@ -121,6 +126,15 @@ class PragmaticAnalyzer:
 
         for tok in tokens:
             entries = self.store.lookup_word(tok)
+            if not entries:
+                continue
+            tok_lang = (token_langs or {}).get(tok)
+            if tok_lang == "en":
+                entries = [e for e in entries if e["language_id"] == "en"]
+            elif tok_lang in ("hi", "ur", "hi_ur_shared"):
+                indic_entries = [e for e in entries if e["language_id"] in ("hi", "ur")]
+                if indic_entries:
+                    entries = indic_entries
             if not entries:
                 continue
             for entry in entries:
@@ -242,22 +256,64 @@ class PragmaticAnalyzer:
         emotion_hint: str = "",
         relationship_type: str | None = None,
         situation_id: str | None = None,
+        disambiguated_senses: list[dict[str, Any]] | None = None,
+        environment_ids: dict[str, str | None] | None = None,
     ) -> PragmaticProfile:
-        """Compute independent 7-axis pragmatic profile + multi-label emotions & simultaneous intentions."""
+        """Compute independent 7-axis pragmatic profile + context-filtered emotions & simultaneous intentions."""
         low = text.lower()
         ctx_low = f"{text} {context_text} {emotion_hint}".lower()
         tokens = set(_WORD_RE.findall(low))
         ctx_tokens = set(_WORD_RE.findall(ctx_low))
 
-        is_playful_ctx = bool(ctx_tokens & _PLAYFUL_SIGNALS) or situation_id == "sit_friends_joking"
-        is_hostile_ctx = bool(ctx_tokens & _HOSTILE_SIGNALS) or situation_id == "sit_confronting_enemy" or (relationship_type in ("enemies", "rivals"))
-        is_vulnerable_ctx = bool(ctx_tokens & _VULNERABLE_SIGNALS) or situation_id in ("sit_confessing_feelings", "sit_calming_angry")
+        phys_env = (environment_ids or {}).get("physical")
+        is_playful_ctx = (
+            bool(ctx_tokens & _PLAYFUL_SIGNALS)
+            or situation_id == "sit_friends_joking"
+            or any(w in ctx_low for w in ("hilarious", "laughing", "teasing", "playful", "kidding", "chill", "relaxed"))
+        )
+        is_hostile_ctx = (
+            bool(ctx_tokens & _HOSTILE_SIGNALS)
+            or situation_id == "sit_confronting_enemy"
+            or (relationship_type in ("enemies", "rivals"))
+            or any(w in ctx_low for w in ("furious", "rage", "angry", "contempt", "reckless"))
+        )
+        is_romantic_ctx = (
+            situation_id in ("sit_confessing_feelings", "sit_intimate_moment")
+            or relationship_type == "romantic_partners"
+            or any(w in ctx_low for w in ("flirt", "flirty", "romantic", "kiss", "attractive", "gorgeous", "tender", "fond"))
+        )
+        is_sarcastic_hurt_ctx = (
+            situation_id == "sit_sarcasm_hiding_hurt"
+            or any(w in ctx_low for w in ("sarcastic", "passive aggressive"))
+        )
+        is_urgent_danger_ctx = (
+            phys_env == "env_phys_battlefield" and any(w in ctx_low for w in ("danger", "fire", "panic", "run", "warning"))
+        ) or any(w in ctx_low for w in ("urgent danger", "panic fire", "evacuate"))
+        is_vulnerable_ctx = (
+            bool(ctx_tokens & _VULNERABLE_SIGNALS)
+            or situation_id in ("sit_confessing_feelings", "sit_calming_angry")
+            or is_sarcastic_hurt_ctx
+        )
         is_formal_ctx = any(s in ctx_low for s in _FORMAL_SIGNALS) or relationship_type in ("subordinate_to_authority", "student_to_teacher", "strangers")
+
+        # Sense-aware cue suppression (e.g., physical temperature/spicy 'hot' is NOT romantic attraction!)
+        sense_map = {s["token"]: s["selected_sense_id"] for s in (disambiguated_senses or [])}
+        non_romantic_hot = sense_map.get("hot") in ("sense_en_hot_1", "sense_en_hot_2")
+        slang_positive_sick = sense_map.get("sick") == "sense_en_sick_3"
 
         # 1. Multi-label Emotions with calibrated 0-5 intensity
         emotions_found: dict[str, int] = {}
         for em in self._emotions:
-            hits = sum(1 for c in em["en_cues"] + em["hi_cues"] if re.search(r"(?<!\w)" + re.escape(c) + r"(?!\w)", ctx_low))
+            hits = 0
+            for c in em["en_cues"] + em["hi_cues"]:
+                if em["name"] == "attraction" and c == "hot" and non_romantic_hot:
+                    continue
+                if em["name"] in ("sadness", "disgust") and c == "sick" and slang_positive_sick:
+                    continue
+                if em["name"] == "anger" and c == "shut up" and is_playful_ctx and not is_hostile_ctx:
+                    continue
+                if re.search(r"(?<!\w)" + re.escape(c) + r"(?!\w)", ctx_low):
+                    hits += 1
             if emotion_hint and em["name"] in emotion_hint.lower():
                 hits += 2
             if hits > 0:
@@ -268,21 +324,93 @@ class PragmaticAnalyzer:
                     base_int = min(5, base_int + 1)
                 emotions_found[em["name"]] = max(emotions_found.get(em["name"], 0), base_int)
 
-        # Incorporate matched expression emotions
+        # Context-filtered emotion contribution from matched expressions
+        # (NEVER dump playful 'happiness' into hostile rage or hostile 'anger' into laughing banter!)
+        _POSITIVE_EMOS = {"happiness", "excitement", "affection", "attraction", "tenderness"}
+        _HOSTILE_EMOS = {"anger", "contempt", "disgust"}
+        _DISTRESS_EMOS = {"sadness", "emotional_pain", "fear", "anxiety", "frustration"}
+
         for expr in matched_expressions:
+            ctx_fns = expr.get("context_functions") or []
             for e_name in expr.get("emotions", []):
+                if ctx_fns:
+                    if is_hostile_ctx and not is_playful_ctx and e_name in _POSITIVE_EMOS:
+                        continue
+                    if is_playful_ctx and not is_hostile_ctx and e_name in (_HOSTILE_EMOS | {"emotional_pain", "fear", "sadness"}):
+                        continue
+                    if is_romantic_ctx and not is_hostile_ctx and e_name in _HOSTILE_EMOS:
+                        continue
+                    if is_urgent_danger_ctx and e_name in _POSITIVE_EMOS:
+                        continue
+                    if is_sarcastic_hurt_ctx and not is_playful_ctx and e_name in _POSITIVE_EMOS:
+                        continue
+                    if (is_formal_ctx or "calm" in ctx_low) and not is_sarcastic_hurt_ctx and not is_hostile_ctx and e_name in (_HOSTILE_EMOS | _DISTRESS_EMOS | {"sarcasm"}):
+                        continue
                 emotions_found[e_name] = max(emotions_found.get(e_name, 0), max(1, expr.get("emotional_intensity", 1)))
 
-        # 2. Multi-label Simultaneous Intentions
+        # 2. Multi-label Simultaneous Intentions (context-filtered for dual-use expressions!)
         intentions: list[str] = []
         for it in self._intentions:
             if any(re.search(r"(?<!\w)" + re.escape(c) + r"(?!\w)", low) for c in it["cues"]):
                 if it["name"] not in intentions:
                     intentions.append(it["name"])
+
+        _PLAYFUL_INTS = {"joke", "tease", "banter", "playfully_insult", "show_admiration", "flirt"}
+        _HOSTILE_INTS = {"express_anger", "threaten", "insult", "accuse", "challenge", "provoke", "mock"}
         for expr in matched_expressions:
+            ctx_fns = expr.get("context_functions") or []
             for iname in expr.get("intentions", []):
+                if ctx_fns:
+                    if is_hostile_ctx and not is_playful_ctx and iname in _PLAYFUL_INTS:
+                        continue
+                    if is_playful_ctx and not is_hostile_ctx and iname in (_HOSTILE_INTS | {"reject", "beg", "defend", "express_sadness", "warn"}):
+                        continue
+                    if is_romantic_ctx and not is_hostile_ctx and iname in (_HOSTILE_INTS | {"reject"}):
+                        continue
+                    if is_urgent_danger_ctx and iname in (_PLAYFUL_INTS | {"reject", "doubt", "express_anger"}):
+                        continue
+                    if is_sarcastic_hurt_ctx and not is_playful_ctx and iname in (_PLAYFUL_INTS | {"threaten"}):
+                        continue
+                    if (is_formal_ctx or "calm" in ctx_low) and not is_sarcastic_hurt_ctx and not is_hostile_ctx and iname in (_HOSTILE_INTS | {"reject"}):
+                        continue
                 if iname not in intentions:
                     intentions.append(iname)
+
+        # Clean up conflicting lexical cue intentions against active context
+        if is_hostile_ctx and not is_playful_ctx:
+            intentions = [i for i in intentions if i not in ("banter", "joke", "flirt", "tease")]
+            if "crazy" in low and "express_anger" not in intentions:
+                intentions.append("express_anger")
+        if is_playful_ctx and not is_hostile_ctx:
+            intentions = [i for i in intentions if i not in ("express_anger", "threaten", "insult")]
+            if "get out" in low and "doubt" not in intentions:
+                intentions.append("doubt")
+            if "crazy" in low and "show_admiration" not in intentions:
+                intentions.append("show_admiration")
+        if is_romantic_ctx and not is_hostile_ctx:
+            intentions = [i for i in intentions if i not in ("express_anger", "threaten", "banter")]
+            if "flirt" in ctx_low and "flirt" not in intentions:
+                intentions.append("flirt")
+            elif ("missed you" in low or "crazy" in low or "hot" in low) and "express_affection" not in intentions:
+                intentions.append("express_affection")
+        if is_urgent_danger_ctx:
+            intentions = [i for i in intentions if i not in ("reject", "express_anger", "doubt", "banter")]
+            if "warn" not in intentions:
+                intentions.append("warn")
+        if is_sarcastic_hurt_ctx and low.strip(" .!?") in ("fine", "whatever"):
+            intentions = [i for i in intentions if i != "inform"]
+            if "mock" not in intentions and ("sarcasm" in emotions_found or "passive" in ctx_low):
+                intentions.append("mock")
+            if "express_sadness" not in intentions and ("sad" in ctx_low or "hurt" in ctx_low):
+                intentions.append("express_sadness")
+            if "reject" not in intentions:
+                intentions.append("reject")
+        if "frustration" in emotions_found and low.strip(" .!?") == "fine" and not is_sarcastic_hurt_ctx:
+            if "inform" not in intentions:
+                intentions.append("inform")
+            if "reject" in intentions:
+                intentions = [i for i in intentions if i != "reject"]
+
         if "?" in text and "question" not in intentions:
             intentions.append("question")
         if is_playful_ctx and "insult" in intentions and not is_hostile_ctx:
@@ -309,9 +437,12 @@ class PragmaticAnalyzer:
         notes: list[str] = []
 
         for expr in matched_expressions:
+            ctx_fns = expr.get("context_functions") or []
+            is_nonhostile_reading = bool(ctx_fns) and (is_playful_ctx or is_romantic_ctx or is_urgent_danger_ctx or "calm" in ctx_low) and not is_hostile_ctx
             profanity_level = max(profanity_level, int(expr.get("profanity_level", 0)))
-            aggression = max(aggression, int(expr.get("aggression", 0)))
-            offensive_potential = max(offensive_potential, int(expr.get("offensive_potential", 0)))
+            if not is_nonhostile_reading:
+                aggression = max(aggression, int(expr.get("aggression", 0)))
+                offensive_potential = max(offensive_potential, int(expr.get("offensive_potential", 0)))
             sexual_explicitness = max(sexual_explicitness, int(expr.get("sexual_explicitness", 0)))
             pcat = expr.get("profanity_category", "none")
             if pcat and pcat != "none" and pcat not in prof_categories:
@@ -322,12 +453,17 @@ class PragmaticAnalyzer:
         # Additional lexical explicitness/aggression cues (independent of profanity!)
         if any(s in low for s in _EXPLICIT_ADULT_SIGNALS):
             sexual_explicitness = max(sexual_explicitness, 3 if "turn me on" in low or "naked" in low else 2)
-        if is_hostile_ctx:
+        if is_hostile_ctx and not is_urgent_danger_ctx:
             aggression = max(aggression, 3)
             if "destroy" in low or "kill" in low or "sword" in low or "pay" in low:
                 aggression = max(aggression, 4)
                 emo_intensity = max(emo_intensity, 4)
                 notes.append("High aggression/emotional intensity detected independently of profanity.")
+        if is_urgent_danger_ctx:
+            aggression = 0
+            offensive_potential = 0
+            emo_intensity = max(emo_intensity, 3)
+            notes.append("Urgent danger evacuation context: high urgency/fear with zero personal hostility.")
         if is_vulnerable_ctx and not is_hostile_ctx:
             aggression = 0
             offensive_potential = 0
@@ -358,33 +494,41 @@ class PragmaticAnalyzer:
             social_register = "formal"
         elif sexual_explicitness >= 3:
             social_register = "explicit"
-        elif sexual_explicitness >= 1 or situation_id in ("sit_confessing_feelings", "sit_intimate_moment"):
+        elif sexual_explicitness >= 1 or (is_romantic_ctx and not non_romantic_hot):
             social_register = "romantic_intimate"
+        elif is_urgent_danger_ctx:
+            social_register = "urgent"
         elif profanity_level >= 3 and aggression >= 3:
             social_register = "profane_abusive"
+        elif is_playful_ctx and not is_hostile_ctx:
+            social_register = "casual_playful"
         elif profanity_level >= 2 or bool(tokens & _SLANG_SIGNALS):
             social_register = "slang_colloquial"
-        elif is_playful_ctx:
-            social_register = "casual_playful"
+        elif is_sarcastic_hurt_ctx:
+            social_register = "sarcastic_guarded"
         else:
             social_register = "conversational"
 
         # Directness
         if aggression >= 3 or "threaten" in intentions or "challenge" in intentions or "accuse" in intentions:
             directness = "confrontational"
-        elif "sarcasm" in emotions_found or "never mind" in low:
-            directness = "indirect"
-        elif "?" in text or "request" in intentions or "express_affection" in intentions:
+        elif "sarcasm" in emotions_found or is_sarcastic_hurt_ctx or "never mind" in low or low.strip(" .!?") in ("fine", "whatever"):
+            directness = "indirect" if (is_sarcastic_hurt_ctx or "sarcasm" in emotions_found or "never mind" in low or ("frustration" in emotions_found and low.strip(" .!?") == "fine")) else "neutral"
+        elif "?" in text or "request" in intentions or "express_affection" in intentions or "warn" in intentions:
             directness = "direct"
         else:
             directness = "neutral"
 
         tone_tags: list[str] = []
-        if "sarcasm" in emotions_found:
+        if "sarcasm" in emotions_found or is_sarcastic_hurt_ctx:
             tone_tags.append("sarcastic")
         if is_playful_ctx:
             tone_tags.append("playful")
-        if is_hostile_ctx:
+        if is_romantic_ctx and not non_romantic_hot:
+            tone_tags.append("romantic")
+        if is_urgent_danger_ctx:
+            tone_tags.append("urgent")
+        if is_hostile_ctx and not is_urgent_danger_ctx:
             tone_tags.append("confrontational")
         if is_vulnerable_ctx:
             tone_tags.append("vulnerable")
@@ -432,10 +576,14 @@ class PragmaticAnalyzer:
         pragmatics: PragmaticProfile,
         text: str,
         profanity_mode: str = "preserve",
+        intensity_preference: str = "preserve",
     ) -> list[dict[str, Any]]:
-        """Retrieve matching multi-level expression ladders and pick the calibrated target tier."""
+        """Retrieve context-appropriate multi-level expression ladders and pick the calibrated target tier."""
         low = text.lower()
         selected: list[dict[str, Any]] = []
+        is_playful = "playful" in pragmatics.tone and pragmatics.aggression <= 1
+        is_urgent = pragmatics.social_register == "urgent" or ("urgent" in pragmatics.tone and pragmatics.aggression == 0)
+
         for ld in self._ladders:
             fn = ld["communicative_function"]
             match = False
@@ -445,26 +593,38 @@ class PragmaticAnalyzer:
                 match = True
             elif fn == "reacting_to_setback_or_mistake" and ("damn" in low or "what the hell" in low or "messed up" in low):
                 match = True
-            elif fn == "telling_someone_to_leave_angrily" and ("fuck off" in low or "get out" in low or "screw off" in low):
+            elif fn == "telling_someone_to_leave_angrily" and ("fuck off" in low or "screw off" in low or ("get out" in low and not is_playful and not is_urgent)):
                 match = True
             elif fn == "intensifying_admiration_or_compliment" and ("fucking awesome" in low or "sick" in low or "amazing" in low):
                 match = True
-            elif fn == "calling_out_a_stupid_mistake" and ("idiot" in low or "stupid" in low or "crazy" in low or "lose your mind" in low):
+            elif fn == "calling_out_a_stupid_mistake" and ("idiot" in low or "stupid" in low or ("crazy" in low and not is_playful and "romantic" not in pragmatics.tone) or "lose your mind" in low):
                 match = True
             elif fn == "confronting_treachery" and ("betray" in low or "stab" in low or "how dare" in low or "cross the line" in low):
                 match = True
-            elif fn == "friendly_roasting_among_peers" and ("hopeless" in low or ("idiot" in low and pragmatics.profanity_function == "playful_banter")):
+            elif fn == "friendly_roasting_among_peers" and ("hopeless" in low or (("idiot" in low or "crazy" in low) and is_playful)):
                 match = True
             if not match:
                 continue
 
             target_lvl = pragmatics.profanity_level
+            if is_playful and fn == "telling_someone_to_stop_talking":
+                target_lvl = min(target_lvl, 1)
+            elif pragmatics.aggression >= 3 and target_lvl < 2:
+                target_lvl = 2
+            elif pragmatics.emotional_intensity >= 3 and target_lvl == 0 and pragmatics.social_register != "formal":
+                target_lvl = 1
+
+            # Apply intensity_preference cleanly (softer steps down, stronger steps up within safe bounds)
+            if intensity_preference == "softer":
+                target_lvl = max(0, target_lvl - 1)
+            elif intensity_preference == "stronger":
+                target_lvl = min(4, target_lvl + 1)
+
+            # Profanity mode hard-caps the tier so 'clean' is ALWAYS Level 0
             if profanity_mode == "clean":
                 target_lvl = 0
             elif profanity_mode == "soften":
-                target_lvl = max(0, min(1, target_lvl - 2))
-            elif pragmatics.emotional_intensity >= 3 and target_lvl == 0:
-                target_lvl = 1 if pragmatics.social_register != "formal" else 0
+                target_lvl = max(0, min(1, target_lvl - 1))
 
             tier_cols = [
                 ("level_0_clean", 0),
@@ -482,6 +642,7 @@ class PragmaticAnalyzer:
                     "communicative_function": fn,
                     "calibrated_level": target_lvl,
                     "profanity_mode": profanity_mode,
+                    "intensity_preference": intensity_preference,
                     "recommended_realization": chosen_text,
                     "all_tiers": {col: ld.get(col) for col, _ in tier_cols if ld.get(col)},
                 }

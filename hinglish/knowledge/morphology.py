@@ -12,9 +12,35 @@ _IRREGULAR_IMPERATIVES: dict[str, dict[str, str]] = {
     "de": {"tu": "de", "tum": "do", "aap": "dijiye"},
     "le": {"tu": "le", "tum": "lo", "aap": "lijiye"},
     "pi": {"tu": "pi", "tum": "piyo", "aap": "pijiye"},
-    "ho": {"tu": "ho", "tum": "ho", "aap": "hoiye"},
+    "ho": {"tu": "ho", "tum": "ho jao", "aap": "ho jaiye"},
     "ja": {"tu": "ja", "tum": "jao", "aap": "jaiye"},
     "aa": {"tu": "aa", "tum": "aao", "aap": "aaiye"},
+    "so": {"tu": "so", "tum": "so jao", "aap": "so jaiye"},
+}
+
+# Irregular future stems where stem vowel elides/contracts in standard Hindi-Urdu
+_IRREGULAR_FUTURE: dict[str, dict[str, dict[str, str]]] = {
+    "de": {
+        "1sg": {"m": "dunga", "f": "dungi"},
+        "2sg_tu": {"m": "dega", "f": "degi"},
+        "2sg_tum": {"m": "doge", "f": "dogi"},
+        "pl_aap": {"m": "denge", "f": "dengi"},
+        "3sg": {"m": "dega", "f": "degi"},
+    },
+    "le": {
+        "1sg": {"m": "lunga", "f": "lungi"},
+        "2sg_tu": {"m": "lega", "f": "legi"},
+        "2sg_tum": {"m": "loge", "f": "logi"},
+        "pl_aap": {"m": "lenge", "f": "lengi"},
+        "3sg": {"m": "lega", "f": "legi"},
+    },
+    "ho": {
+        "1sg": {"m": "hunga", "f": "hungi"},
+        "2sg_tu": {"m": "hoga", "f": "hogi"},
+        "2sg_tum": {"m": "hoge", "f": "hogi"},
+        "pl_aap": {"m": "honge", "f": "hongi"},
+        "3sg": {"m": "hoga", "f": "hogi"},
+    },
 }
 
 _IRREGULAR_PERFECTIVE: dict[str, dict[str, str]] = {
@@ -57,12 +83,37 @@ class MorphologyEngine:
         honorific: str = "tum",
         negated: bool = False,
     ) -> dict[str, Any]:
-        """Conjugate a Hindi/Urdu verb root in Roman Hinglish with gender, number, person & honorific agreement."""
+        """Conjugate a Hindi/Urdu verb root in Roman Hinglish with gender, number, person & honorific agreement.
+
+        Never silently assumes masculine gender when gender is 'unknown' or 'ambiguous' on gender-marked forms:
+        returns both masculine and feminine options with `gender_uncertain=True`.
+        """
         r = root.strip().lower()
+        if not r:
+            return {"root": "", "form": "", "tense_aspect": tense_aspect, "error": "empty_verb_root"}
         if r.endswith("na") and len(r) > 3:
             r = r[:-2]
 
         g = gender.lower() if gender else "unknown"
+        if tense_aspect != "imperative" and g in ("unknown", "ambiguous"):
+            m_res = self.conjugate_verb(r, tense_aspect, person=person, gender="male", honorific=honorific, negated=negated)
+            f_res = self.conjugate_verb(r, tense_aspect, person=person, gender="female", honorific=honorific, negated=negated)
+            return {
+                "root": r,
+                "infinitive": f"{r}na",
+                "form": f"{m_res['form']} / {f_res['form']}",
+                "masculine_form": m_res["form"],
+                "feminine_form": f_res["form"],
+                "gender_uncertain": True,
+                "tense_aspect": tense_aspect,
+                "person": person,
+                "gender": g,
+                "honorific": honorific,
+                "negated": negated,
+                "causatives": _CAUSATIVES.get(r),
+                "note": "Grammatical gender is unknown/ambiguous; both masculine and feminine realizations provided rather than assuming one.",
+            }
+
         is_fem = g == "female"
         is_pl = person in ("1pl", "2pl", "3pl") or (person == "2sg" and honorific in ("tum", "aap"))
 
@@ -112,7 +163,14 @@ class MorphologyEngine:
                     form = r + "o"
             if negated:
                 form = f"mat {form}"
-            return {"root": r, "form": form, "tense_aspect": tense_aspect, "honorific": honorific, "gender": g}
+            return {
+                "root": r,
+                "form": form,
+                "tense_aspect": tense_aspect,
+                "honorific": honorific,
+                "gender": g,
+                "gender_uncertain": False,
+            }
 
         if tense_aspect == "habitual_present":
             form = f"{neg}{r}{hab_suf} {aux_pres}"
@@ -123,22 +181,40 @@ class MorphologyEngine:
         elif tense_aspect == "progressive_past":
             form = f"{neg}{r} {prog_part} {aux_past}"
         elif tense_aspect == "future":
-            if person == "1sg":
-                end = "ungi" if is_fem else "unga"
-            elif person == "2sg" and honorific == "tu":
-                end = "egi" if is_fem else "ega"
-            elif person == "2sg" and honorific == "tum":
-                end = "ogi" if is_fem else "oge"
-            elif is_pl or (person == "2sg" and honorific == "aap"):
-                end = "engi" if is_fem else "enge"
+            irreg_f = _IRREGULAR_FUTURE.get(r)
+            gkey = "f" if is_fem else "m"
+            if irreg_f:
+                if person == "1sg":
+                    slot = "1sg"
+                elif person == "2sg" and honorific == "tu":
+                    slot = "2sg_tu"
+                elif person == "2sg" and honorific == "tum":
+                    slot = "2sg_tum"
+                elif is_pl or (person == "2sg" and honorific == "aap"):
+                    slot = "pl_aap"
+                else:
+                    slot = "3sg"
+                form = f"{neg}{irreg_f[slot][gkey]}"
             else:
-                end = "egi" if is_fem else "ega"
-            form = f"{neg}{r}{end}"
+                if person == "1sg":
+                    end = "ungi" if is_fem else "unga"
+                elif person == "2sg" and honorific == "tu":
+                    end = "egi" if is_fem else "ega"
+                elif person == "2sg" and honorific == "tum":
+                    end = "ogi" if is_fem else "oge"
+                elif is_pl or (person == "2sg" and honorific == "aap"):
+                    end = "engi" if is_fem else "enge"
+                else:
+                    end = "egi" if is_fem else "ega"
+                form = f"{neg}{r}{end}"
         elif tense_aspect == "perfective":
             irreg = _IRREGULAR_PERFECTIVE.get(r)
             key = ("f_pl" if is_pl else "f_sg") if is_fem else ("m_pl" if is_pl else "m_sg")
             if irreg:
                 part = irreg[key]
+            elif r[-1] in "aeiou":
+                # Vowel-final stems take -y- epenthesis in Hindi-Urdu perfective (kha->khaya, so->soya, bata->bataya)
+                part = r + ("yi" if is_fem else ("ye" if is_pl else "ya"))
             else:
                 part = r + ("i" if is_fem else ("e" if is_pl else "a"))
             form = f"{neg}{part}"
@@ -149,6 +225,7 @@ class MorphologyEngine:
             "root": r,
             "infinitive": f"{r}na",
             "form": form.strip(),
+            "gender_uncertain": False,
             "tense_aspect": tense_aspect,
             "person": person,
             "gender": g,

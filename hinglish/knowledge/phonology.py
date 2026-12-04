@@ -139,12 +139,17 @@ class RomanizationEngine:
                     self.canonical_to_variants[canon].add(vl)
 
     def normalize_roman_hinglish(self, text: str, preserve_english_tokens: set[str] | None = None) -> dict[str, Any]:
-        """Normalize Hinglish spelling variants to preferred readable forms while recording changes."""
+        """Normalize Hinglish spelling variants to preferred readable forms while protecting English tokens."""
         keep = {w.lower() for w in (preserve_english_tokens or set())}
-        # Never corrupt common English pronouns/prepositions like 'me' when surrounded by English
+        _EN_BEFORE_ME = frozenset({
+            "call", "tell", "help", "leave", "for", "with", "to", "trust", "miss", "missed",
+            "love", "excuse", "let", "give", "ask", "text", "kill", "killing", "mess",
+            "hear", "believe", "show", "watch", "stop", "hold", "kiss", "touch", "texted",
+            "called", "told", "helped", "left", "save", "forgive", "follow", "join", "meet",
+        })
         changes: list[dict[str, str]] = []
-        tokens = text.split()
-        en_hints = sum(1 for t in tokens if t.lower().strip(".,!?") in {"i", "you", "the", "is", "are", "for", "with", "tell", "give", "let", "help"})
+        raw_words = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text)
+        en_hints = sum(1 for t in raw_words if t.lower() in {"i", "you", "the", "is", "are", "for", "with", "tell", "give", "let", "help", "call", "leave", "miss", "want", "please"})
         is_english_heavy = en_hints >= 2
 
         def _repl(match: re.Match[str]) -> str:
@@ -152,8 +157,12 @@ class RomanizationEngine:
             low = tok.lower()
             if low in keep:
                 return tok
-            if low == "me" and is_english_heavy:
-                return tok
+            if low == "me":
+                prefix = text[: match.start()].rstrip()
+                prev_m = re.search(r"([A-Za-z]+)$", prefix)
+                prev_word = prev_m.group(1).lower() if prev_m else ""
+                if is_english_heavy or prev_word in _EN_BEFORE_ME:
+                    return tok
             if low in ("h", "ha", "yr", "fr", "bat") and is_english_heavy:
                 return tok
             canon = self.variant_to_canonical.get(low)
@@ -188,6 +197,8 @@ class RomanizationEngine:
         """Strictly verify final output contains zero Devanagari or Perso-Arabic characters."""
         scripts = classify_char_scripts(text)
         issues: list[str] = []
+        if not text.strip():
+            issues.append("empty_output")
         if scripts["has_devanagari"]:
             issues.append("devanagari_leakage_forbidden_in_hi_latn_output")
         if scripts["has_perso_arabic"]:
@@ -195,7 +206,7 @@ class RomanizationEngine:
         if "।" in text or "॥" in text:
             issues.append("devanagari_danda_punctuation_leak")
         return {
-            "valid": len(issues) == 0 and bool(text.strip()),
+            "valid": len(issues) == 0,
             "issues": issues,
             "violations": issues,
             "scripts": scripts,

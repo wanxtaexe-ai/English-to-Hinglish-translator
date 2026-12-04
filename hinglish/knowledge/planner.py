@@ -74,9 +74,18 @@ class LinguisticTranslationPlanner:
 
         # Stage 1: Multi-level Language & Code-Mix ID
         lang_analysis = self.lang_id.analyze_sentence(source_text)
+        token_langs = {
+            t["token"].lower(): t["lang"]
+            for t in lang_analysis.get("tokens", [])
+        }
 
-        # Stage 2: Word-Sense Disambiguation
-        disambiguated_senses = self.pragmatics.disambiguate_senses(source_text, context_text=context_text)
+        # Stage 2: Word-Sense Disambiguation (using full context + hints + token language ID!)
+        full_wsd_context = " ".join(
+            p for p in (context_text, emotion_hint, situation_hint or "", environment_hint or "") if p
+        )
+        disambiguated_senses = self.pragmatics.disambiguate_senses(
+            source_text, context_text=full_wsd_context, token_langs=token_langs
+        )
 
         # Stage 3: Phrase & Idiom Interpretation
         matched_expressions = self.store.match_expressions(source_text, limit=8)
@@ -84,11 +93,12 @@ class LinguisticTranslationPlanner:
         # Stage 4: Independent Environment & Situation Analysis (never fabricates unknown!)
         env_sit = self.pragmatics.detect_environment_and_situation(
             source_text,
-            context_text=context_text,
+            context_text=f"{context_text} {emotion_hint}".strip(),
             explicit_environment=environment_hint,
             explicit_situation=situation_hint,
         )
         situation_id = env_sit["situation"]["value"]
+        env_ids = {k: v["value"] for k, v in env_sit["environments"].items()}
 
         # Stage 5: 7-Axis Pragmatics (Emotions, Intentions, Intensity, Aggression, Profanity, Explicitness, Register)
         prag = self.pragmatics.analyze_pragmatics(
@@ -98,7 +108,16 @@ class LinguisticTranslationPlanner:
             emotion_hint=emotion_hint,
             relationship_type=relationship_type,
             situation_id=situation_id,
+            disambiguated_senses=disambiguated_senses,
+            environment_ids=env_ids,
         )
+
+        # Apply intensity_preference cleanly while keeping source emotional_intensity intact
+        target_emotional_intensity = prag.emotional_intensity
+        if intensity_preference == "softer":
+            target_emotional_intensity = max(0, prag.emotional_intensity - 1)
+        elif intensity_preference == "stronger":
+            target_emotional_intensity = min(5, prag.emotional_intensity + 1)
 
         # Honor explicit user register/intensity preferences without erasing detected source pragmatics
         effective_register = prag.social_register
@@ -163,7 +182,9 @@ class LinguisticTranslationPlanner:
             lexical_style_bias = "colloquial_urban_hinglish"
 
         # Stage 9: Reference Candidate Retrieval & Expression Ladder Calibration
-        ladders = self.pragmatics.select_ladder_alternatives(prag, source_text, profanity_mode=profanity_mode)
+        ladders = self.pragmatics.select_ladder_alternatives(
+            prag, source_text, profanity_mode=profanity_mode, intensity_preference=intensity_preference
+        )
         matched_examples = self.store.search_contextual_examples(
             source_text, limit=3, situation_id=situation_id
         )
@@ -175,10 +196,11 @@ class LinguisticTranslationPlanner:
             (
                 f"[PRAGMATICS] intentions={','.join(prag.intentions)} "
                 f"emotions={emo_summary} "
-                f"intensity={prag.emotional_intensity}/5 aggression={prag.aggression}/5 "
+                f"intensity={prag.emotional_intensity}/5 target_intensity={target_emotional_intensity}/5 "
+                f"aggression={prag.aggression}/5 "
                 f"profanity={prag.profanity_level}/5 offensive={prag.offensive_potential}/5 "
                 f"explicitness={prag.sexual_explicitness}/5 register={effective_register} "
-                f"directness={prag.directness} profanity_mode={profanity_mode}"
+                f"directness={prag.directness} profanity_mode={profanity_mode} intensity_pref={intensity_preference}"
             ),
             f"[GRAMMAR_PLAN] {'; '.join(grammar_constraints)}",
             f"[CODE_SWITCH] bias={lexical_style_bias} keep_english={','.join(keep_english_terms) or 'auto'}",
@@ -225,6 +247,7 @@ class LinguisticTranslationPlanner:
                 "effective_register": effective_register,
                 "profanity_mode": profanity_mode,
                 "intensity_preference": intensity_preference,
+                "target_emotional_intensity": target_emotional_intensity,
                 "register_override": register_override,
                 "lexical_style_bias": lexical_style_bias,
             },

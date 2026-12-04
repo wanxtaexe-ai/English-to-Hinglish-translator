@@ -241,6 +241,83 @@ class KnowledgeValidator:
             "violation_count": len(fk_errors),
         }
 
+        # 10. FTS5 index synchronization check
+        fts_mismatches: list[str] = []
+        for base, fts in (
+            ("lexical_entries", "lexical_entries_fts"),
+            ("expressions", "expressions_fts"),
+            ("contextual_examples", "contextual_examples_fts"),
+        ):
+            cb = int(self.store.query_all(f"SELECT COUNT(*) AS c FROM {base}")[0]["c"])
+            cf = int(self.store.query_all(f"SELECT COUNT(*) AS c FROM {fts}")[0]["c"])
+            if cb != cf:
+                fts_mismatches.append(f"{base}({cb})!={fts}({cf})")
+        checks["fts5_index_sync"] = {
+            "passed": len(fts_mismatches) == 0,
+            "mismatches": fts_mismatches,
+        }
+
+        # 11. Graph connectedness check (no orphan concepts, no senseles lexemes, no unlinked world entities)
+        orphan_concepts = int(self.store.query_all("""
+            SELECT COUNT(*) AS c FROM concepts c
+            LEFT JOIN word_senses s ON s.concept_id = c.concept_id
+            LEFT JOIN world_entities w ON w.concept_id = c.concept_id
+            WHERE s.sense_id IS NULL AND w.entity_id IS NULL
+        """)[0]["c"])
+        lex_no_sense = int(self.store.query_all("""
+            SELECT COUNT(*) AS c FROM lexical_entries l
+            LEFT JOIN word_senses s ON s.lex_id = l.lex_id
+            WHERE s.sense_id IS NULL
+        """)[0]["c"])
+        sense_no_trans = int(self.store.query_all("""
+            SELECT COUNT(*) AS c FROM word_senses s
+            LEFT JOIN sense_translations t ON t.sense_id = s.sense_id
+            WHERE t.trans_id IS NULL
+        """)[0]["c"])
+        world_no_concept = int(self.store.query_all("SELECT COUNT(*) AS c FROM world_entities WHERE concept_id IS NULL")[0]["c"])
+        checks["graph_connectedness"] = {
+            "passed": (orphan_concepts == 0 and lex_no_sense == 0 and sense_no_trans == 0 and world_no_concept == 0),
+            "orphan_concepts": orphan_concepts,
+            "lexemes_without_senses": lex_no_sense,
+            "senses_without_translations": sense_no_trans,
+            "world_entities_without_concept": world_no_concept,
+        }
+
+        # 12. JSON cross-reference integrity (linked sense_ids, expr_ids, situations, emotions, intentions)
+        valid_senses = {r["sense_id"] for r in self.store.query_all("SELECT sense_id FROM word_senses")}
+        valid_exprs = {r["expr_id"] for r in self.store.query_all("SELECT expr_id FROM expressions")}
+        valid_sits = {r["situation_id"] for r in self.store.query_all("SELECT situation_id FROM situations")}
+        valid_ints = {r["name"] for r in self.store.query_all("SELECT name FROM intentions")}
+        valid_emos = {r["name"] for r in self.store.query_all("SELECT name FROM emotions")}
+        dangling: list[str] = []
+        for r in self.store.query_all("SELECT example_id, linked_sense_ids_json, linked_expr_ids_json, intentions_json, emotions_json FROM contextual_examples"):
+            for sid in json.loads(r["linked_sense_ids_json"] or "[]"):
+                if sid not in valid_senses:
+                    dangling.append(f"ctx:{r['example_id']}->sense:{sid}")
+            for eid in json.loads(r["linked_expr_ids_json"] or "[]"):
+                if eid not in valid_exprs:
+                    dangling.append(f"ctx:{r['example_id']}->expr:{eid}")
+            for it in json.loads(r["intentions_json"] or "[]"):
+                if it not in valid_ints:
+                    dangling.append(f"ctx:{r['example_id']}->int:{it}")
+            for em in json.loads(r["emotions_json"] or "[]"):
+                if em not in valid_emos:
+                    dangling.append(f"ctx:{r['example_id']}->emo:{em}")
+        for r in self.store.query_all("SELECT expr_id, fitting_situations_json, intentions_json, emotions_json FROM expressions"):
+            for sid in json.loads(r["fitting_situations_json"] or "[]"):
+                if sid not in valid_sits:
+                    dangling.append(f"expr:{r['expr_id']}->sit:{sid}")
+            for it in json.loads(r["intentions_json"] or "[]"):
+                if it not in valid_ints:
+                    dangling.append(f"expr:{r['expr_id']}->int:{it}")
+            for em in json.loads(r["emotions_json"] or "[]"):
+                if em not in valid_emos:
+                    dangling.append(f"expr:{r['expr_id']}->emo:{em}")
+        checks["json_cross_reference_integrity"] = {
+            "passed": len(dangling) == 0,
+            "dangling_references": dangling[:20],
+        }
+
         all_passed = all(c["passed"] for c in checks.values())
         return {
             "all_passed": all_passed,

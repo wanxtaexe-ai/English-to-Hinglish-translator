@@ -1,13 +1,50 @@
 {
-  "generated_at": "2026-12-04T21:21:12.823028+00:00",
+  "generated_at": "2026-12-04T21:39:13.581710+00:00",
   "total_suites": 13,
-  "total_cases": 37,
-  "total_passed": 37,
+  "total_cases": 57,
+  "total_passed": 57,
+  "overall_infrastructure_pass_rate": 1.0,
   "overall_pass_rate": 1.0,
+  "category_breakdown": {
+    "knowledge_integrity": {
+      "passed": 2,
+      "total": 2,
+      "pass_rate": 1.0
+    },
+    "contextual_behavior": {
+      "passed": 30,
+      "total": 30,
+      "pass_rate": 1.0
+    },
+    "pragmatics_7_axis": {
+      "passed": 10,
+      "total": 10,
+      "pass_rate": 1.0
+    },
+    "multilingual_and_dialogue": {
+      "passed": 4,
+      "total": 4,
+      "pass_rate": 1.0
+    },
+    "morphology_and_grammar": {
+      "passed": 5,
+      "total": 5,
+      "pass_rate": 1.0
+    },
+    "romanization_purity": {
+      "passed": 6,
+      "total": 6,
+      "pass_rate": 1.0
+    },
+    "real_translation_quality_evaluation": {
+      "status": "not_evaluated",
+      "reason": "No trained neural English->Roman Hinglish checkpoint or bilingual human translation evaluation exists yet."
+    }
+  },
   "suites": {
     "1_word_and_sense_disambiguation": {
-      "passed": 9,
-      "total": 9,
+      "passed": 13,
+      "total": 13,
       "pass_rate": 1.0,
       "cases": [
         {
@@ -54,12 +91,32 @@
           "case": "fire_slang",
           "passed": true,
           "detail": "expected=sense_en_fire_4 got=sense_en_fire_4"
+        },
+        {
+          "case": "hot_temperature",
+          "passed": true,
+          "detail": "expected=sense_en_hot_1 got=sense_en_hot_1"
+        },
+        {
+          "case": "hot_spicy",
+          "passed": true,
+          "detail": "expected=sense_en_hot_2 got=sense_en_hot_2"
+        },
+        {
+          "case": "hot_attractive",
+          "passed": true,
+          "detail": "expected=sense_en_hot_3 got=sense_en_hot_3"
+        },
+        {
+          "case": "english_me_not_hindi_mein",
+          "passed": true,
+          "detail": "senses=[]"
         }
       ]
     },
     "2_context_sensitivity": {
-      "passed": 2,
-      "total": 2,
+      "passed": 10,
+      "total": 10,
       "pass_rate": 1.0,
       "cases": [
         {
@@ -68,15 +125,55 @@
           "detail": "rage_aggr=3 sad_aggr=0"
         },
         {
-          "case": "shut_up_playful_vs_hostile",
+          "case": "dont_mess_with_me_3way",
           "passed": true,
-          "detail": "play_fn=playful_banter play_aggr=1 host_aggr=4"
+          "detail": "distinct_plans=3/3"
+        },
+        {
+          "case": "youre_crazy_3way",
+          "passed": true,
+          "detail": "distinct_plans=3/3"
+        },
+        {
+          "case": "i_missed_you_3way",
+          "passed": true,
+          "detail": "distinct_plans=3/3"
+        },
+        {
+          "case": "thats_hot_3way",
+          "passed": true,
+          "detail": "distinct_plans=3/3"
+        },
+        {
+          "case": "get_out_3way",
+          "passed": true,
+          "detail": "distinct_plans=3/3"
+        },
+        {
+          "case": "shut_up_3way",
+          "passed": true,
+          "detail": "distinct_plans=3/3"
+        },
+        {
+          "case": "youre_killing_me_3way",
+          "passed": true,
+          "detail": "distinct_plans=3/3"
+        },
+        {
+          "case": "fine_3way",
+          "passed": true,
+          "detail": "distinct_plans=3/3"
+        },
+        {
+          "case": "whatever_3way",
+          "passed": true,
+          "detail": "distinct_plans=3/3"
         }
       ]
     },
     "3_intention_accuracy": {
-      "passed": 3,
-      "total": 3,
+      "passed": 4,
+      "total": 4,
       "pass_rate": 1.0,
       "cases": [
         {
@@ -85,9 +182,14 @@
           "detail": "intentions=['mock', 'doubt', 'express_anger'] emotions=[{'emotion': 'sarcasm', 'intensity': 3}, {'emotion': 'frustration', 'intensity': 2}]"
         },
         {
+          "case": "shut_up_no_cross_emotion_leak",
+          "passed": true,
+          "detail": "play_emos=[{'emotion': 'happiness', 'intensity': 3}] host_emos=[{'emotion': 'anger', 'intensity': 3}] host_ints=['express_anger', 'reject']"
+        },
+        {
           "case": "playful_roast_not_hostile_insult",
           "passed": true,
-          "detail": "intentions=['joke', 'playfully_insult', 'banter']"
+          "detail": "intentions=['joke', 'playfully_insult']"
         },
         {
           "case": "multi_label_simultaneous_intentions",
@@ -97,8 +199,8 @@
       ]
     },
     "4_emotion_and_intensity_calibration": {
-      "passed": 2,
-      "total": 2,
+      "passed": 3,
+      "total": 3,
       "pass_rate": 1.0,
       "cases": [
         {
@@ -110,18 +212,28 @@
           "case": "tender_comfort_zero_aggression",
           "passed": true,
           "detail": "emotions=[{'emotion': 'tenderness', 'intensity': 4}, {'emotion': 'affection', 'intensity': 3}] aggr=0"
+        },
+        {
+          "case": "intensity_preference_calibrates_target_and_ladder",
+          "passed": true,
+          "detail": "tiers=(1, 2, 3)"
         }
       ]
     },
     "5_profanity_and_sensitivity_calibration": {
-      "passed": 4,
-      "total": 4,
+      "passed": 5,
+      "total": 5,
       "pass_rate": 1.0,
       "cases": [
         {
           "case": "profane_compliment_zero_aggression",
           "passed": true,
           "detail": "prof=3 aggr=0 fn=intensified_compliment"
+        },
+        {
+          "case": "profanity_0_to_5_monotonic_scale",
+          "passed": true,
+          "detail": "levels=[0, 1, 2, 3, 4, 5]"
         },
         {
           "case": "profanity_ladder_clean_vs_preserve",
@@ -158,31 +270,46 @@
       ]
     },
     "7_multilingual_handling": {
-      "passed": 2,
-      "total": 2,
+      "passed": 3,
+      "total": 3,
       "pass_rate": 1.0,
       "cases": [
         {
           "case": "hindi_urdu_shared_distinct_identities",
           "passed": true,
-          "detail": "hi=hi ur=ur sh_shared=True origin=Arabic"
+          "detail": "hi=hi ur=ur deva_fallback=1"
         },
         {
-          "case": "multilevel_code_mix_id",
+          "case": "multilevel_code_mix_and_hindi_demonstrative_is",
           "passed": true,
-          "detail": "profile=code_mixed cmi=44.4"
+          "detail": "profile=code_mixed cmi=25.0 is_lang=hi_ur_shared"
+        },
+        {
+          "case": "pure_english_ambiguous_main_par_not_misclassified",
+          "passed": true,
+          "detail": "profile=english cmi=0.0"
         }
       ]
     },
     "8_grammar_and_morphology": {
-      "passed": 3,
-      "total": 3,
+      "passed": 5,
+      "total": 5,
       "pass_rate": 1.0,
       "cases": [
         {
           "case": "future_gender_conjugation",
           "passed": true,
           "detail": "f=jaungi m=jaunga"
+        },
+        {
+          "case": "irregular_futures_and_vowel_perfective",
+          "passed": true,
+          "detail": "de=dunga le=lungi ho=hoga kha=khaya"
+        },
+        {
+          "case": "unknown_gender_never_silently_masculine",
+          "passed": true,
+          "detail": "unk=jaunga / jaungi"
         },
         {
           "case": "imperative_honorific_tiers",
@@ -221,8 +348,8 @@
       ]
     },
     "11_romanization_and_script_purity": {
-      "passed": 4,
-      "total": 4,
+      "passed": 6,
+      "total": 6,
       "pass_rate": 1.0,
       "cases": [
         {
@@ -241,9 +368,19 @@
           "detail": "violations=['perso_arabic_leakage_forbidden_in_hi_latn_output']"
         },
         {
-          "case": "variant_equivalence",
+          "case": "empty_output_rejected_with_reason",
           "passed": true,
-          "detail": "nahin==nhi and kyun==kyo"
+          "detail": "issues=['empty_output']"
+        },
+        {
+          "case": "english_call_me_not_corrupted_to_mein",
+          "passed": true,
+          "detail": "got='Call me yaar, main ghar pe hoon.'"
+        },
+        {
+          "case": "variant_equivalence_without_semantic_collapse",
+          "passed": true,
+          "detail": "nahin==nhi, kyun==kyo, kam!=kaam"
         }
       ]
     },
@@ -258,9 +395,9 @@
           "detail": "missing=[]"
         },
         {
-          "case": "full_governance_audit_passes",
+          "case": "full_12_check_governance_and_graph_audit_passes",
           "passed": true,
-          "detail": "9/9 passed"
+          "detail": "12/12 passed"
         }
       ]
     },
@@ -282,5 +419,5 @@
       ]
     }
   },
-  "honest_scope_note": "This benchmark verifies deterministic linguistic intelligence, disambiguation, 7-axis pragmatic analysis, morphology, Romanization purity, governance, and uncertainty preservation against the SQLite knowledge base. End-to-end neural generation quality (BLEU/chrF/human fluency on held-out IN22-Conv) requires training or configuring a neural MT backend."
+  "honest_scope_note": "This benchmark verifies deterministic linguistic intelligence, WSD, 9-phrase multi-context discrimination, 7-axis pragmatics, morphology, Romanization purity, governance integrity, and uncertainty preservation. It is NOT a real-world neural translation quality score; real translation evaluation requires a trained neural model checkpoint and held-out human evaluation (e.g., IN22-Conv + native speaker review)."
 }

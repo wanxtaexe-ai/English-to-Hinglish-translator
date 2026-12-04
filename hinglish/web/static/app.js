@@ -142,6 +142,7 @@ async function handleTranslate() {
     slang: $("slang-level").value,
     record_turn: $("record-turn").checked,
     profanity_mode: $("profanity-mode")?.value || "preserve",
+    intensity_preference: $("intensity-pref")?.value || "preserve",
     register_override: $("register-override")?.value || "auto",
     situation_hint: $("situation-hint")?.value || null,
     emotion_hint: $("emotion-hint")?.value?.trim() || "",
@@ -155,12 +156,12 @@ async function handleTranslate() {
 
     $("translate-output").classList.remove("hidden");
     const statusEl = $("resp-status");
-    statusEl.textContent = res.model_available ? "Translated" : "Model Unavailable";
+    statusEl.textContent = res.model_available ? "Neural Translation" : "Analysis Only (No Model)";
     statusEl.className = res.model_available ? "badge badge-ok" : "badge badge-warn";
 
     $("translation-box").textContent = res.model_available
       ? res.translation
-      : `[No translation generated — model not trained yet]\n${res.notice}`;
+      : `[Linguistic & Contextual Analysis Ready — No Neural Translation Generated]\n${res.notice}`;
 
     const spk = res.gender_resolution.speaker;
     const addr = res.gender_resolution.addressee;
@@ -357,12 +358,25 @@ async function loadKnowledgeSummary() {
 
 async function handleKnowledgeLookup() {
   const q = $("kb-query").value.trim();
-  if (!q) return;
+  const out = $("kb-lookup-out");
+  if (!q) {
+    out.textContent = "Enter a word, Hindi/Urdu script term, or expression to search.";
+    return;
+  }
+  out.textContent = `Searching knowledge base for "${q}"...`;
   try {
     const data = await api(`/knowledge/lookup?q=${encodeURIComponent(q)}`);
-    $("kb-lookup-out").textContent = JSON.stringify(data, null, 2);
+    const total =
+      (data.lexical_entries?.length || 0) +
+      (data.matched_expressions?.length || 0) +
+      (data.contextual_examples?.length || 0);
+    if (total === 0) {
+      out.textContent = `No exact lexical, expression, or contextual matches found for "${q}".`;
+      return;
+    }
+    out.textContent = JSON.stringify(data, null, 2);
   } catch (err) {
-    $("kb-lookup-out").textContent = `Lookup error: ${err.message}`;
+    out.textContent = `Lookup error: ${err.message}`;
   }
 }
 
@@ -374,6 +388,9 @@ function wireEvents() {
   $("btn-compress-ctx").addEventListener("click", handleCompressContext);
   $("btn-analyze-sub").addEventListener("click", handleAnalyzeSubtitles);
   $("btn-kb-lookup").addEventListener("click", handleKnowledgeLookup);
+  $("kb-query").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") handleKnowledgeLookup();
+  });
   $("char-scope").addEventListener("change", (e) => refreshScopeDetails(e.target.value));
 
   $("sub-file").addEventListener("change", async (e) => {
