@@ -23,6 +23,7 @@
       <button class="tab active" data-tab="translate" role="tab" aria-selected="true">Translate</button>
       <button class="tab" data-tab="context" role="tab" aria-selected="false">Context &amp; Cast</button>
       <button class="tab" data-tab="subtitles" role="tab" aria-selected="false">Subtitles</button>
+      <button class="tab" data-tab="knowledge" role="tab" aria-selected="false">Knowledge</button>
     </nav>
   </header>
 
@@ -77,6 +78,50 @@
         <label class="field-label" for="source-text">English Input</label>
         <textarea id="source-text" class="input textarea" rows="4" placeholder="Enter English dialogue or sentence..."></textarea>
 
+        <details class="details-box" style="margin-bottom: 12px;">
+          <summary>Advanced Linguistic Controls (Optional)</summary>
+          <div class="grid-2" style="margin-top: 10px;">
+            <div>
+              <label class="field-label" for="profanity-mode">Profanity Calibration</label>
+              <select id="profanity-mode" class="input">
+                <option value="preserve">Preserve Source Level</option>
+                <option value="soften">Soften</option>
+                <option value="clean">Clean (Level 0)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="register-override">Register Override</label>
+              <select id="register-override" class="input">
+                <option value="auto">Auto (Context-Driven)</option>
+                <option value="casual">Casual</option>
+                <option value="polite">Polite</option>
+                <option value="formal">Formal</option>
+                <option value="dramatic">Dramatic</option>
+                <option value="poetic">Poetic (Urdu-leaning)</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="field-label" for="situation-hint">Situation Hint</label>
+              <select id="situation-hint" class="input">
+                <option value="">Auto / Unknown</option>
+                <option value="friends_joking">Friends Joking / Banter</option>
+                <option value="confessing_feelings">Confessing Feelings</option>
+                <option value="confronting_enemy">Confronting Enemy</option>
+                <option value="calming_angry_person">Calming Angry Person</option>
+                <option value="sarcasm_hiding_hurt">Sarcasm Hiding Hurt</option>
+                <option value="intimate_moment">Intimate Moment</option>
+                <option value="speaking_under_pressure">Office / Under Pressure</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="emotion-hint">Emotion / Context Cue</label>
+              <input id="emotion-hint" class="input" type="text" placeholder="e.g. sarcastic, crying, playful">
+            </div>
+          </div>
+        </details>
+
         <div class="row-between">
           <label class="checkbox-label">
             <input id="record-turn" type="checkbox" checked>
@@ -96,6 +141,13 @@
 
         <div class="meta-grid" id="gender-summary"></div>
         <div id="clarification-box" class="notice-box hidden"></div>
+
+        <div class="meta-grid" id="linguistic-summary" style="margin-top: 10px;"></div>
+
+        <details class="details-box">
+          <summary>Linguistic, Sense &amp; 7-Axis Pragmatic Plan</summary>
+          <pre id="linguistic-json" class="code-block"></pre>
+        </details>
 
         <details class="details-box">
           <summary>Hierarchical Context Packet (<span id="budget-stats">0 chars</span>)</summary>
@@ -214,6 +266,29 @@
         <h2>Subtitle Analysis Summary</h2>
         <div id="sub-summary" class="meta-grid"></div>
         <div id="sub-preview-list" class="cue-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: MULTILINGUAL KNOWLEDGE EXPLORER -->
+    <section id="panel-knowledge" class="panel" role="tabpanel">
+      <div class="card">
+        <div class="row-between">
+          <h2>Multilingual Knowledge Base (EN · HI · UR)</h2>
+          <span id="kb-audit-badge" class="badge">Loading...</span>
+        </div>
+        <p class="hint">
+          Connected SQLite + FTS5 knowledge graph separating English, Hindi, Urdu, shared Hindi–Urdu usage, polysemous senses, idioms, 7-axis pragmatics, and governance provenance.
+        </p>
+        <div id="kb-stats" class="meta-grid"></div>
+      </div>
+
+      <div class="card">
+        <h2>Word-Sense &amp; Expression Lookup</h2>
+        <div class="row-between" style="gap: 8px;">
+          <input id="kb-query" class="input" type="text" placeholder="Try: light, sick, charge, waqt, mohabbat, spill the beans">
+          <button id="btn-kb-lookup" class="btn btn-primary" type="button">Search</button>
+        </div>
+        <pre id="kb-lookup-out" class="code-block" style="margin-top: 12px;">Enter a word or expression above to inspect its multilingual senses, registers, and contextual examples.</pre>
       </div>
     </section>
   </main>

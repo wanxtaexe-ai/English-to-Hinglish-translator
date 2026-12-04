@@ -368,6 +368,11 @@ class TranslationRequest:
     style: StyleConfig = field(default_factory=StyleConfig)
     num_alternatives: int = 1
     record_turn: bool = False
+    profanity_mode: str = "preserve"
+    intensity_preference: str = "preserve"
+    register_override: str = "auto"
+    situation_hint: str | None = None
+    environment_hint: str | None = None
 
 
 @dataclass(slots=True)
@@ -384,6 +389,7 @@ class TranslationResponse:
     style: StyleConfig
     model_input_preview: str = ""
     grammar_audit: dict[str, Any] = field(default_factory=dict)
+    linguistic_analysis: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -399,4 +405,5 @@ class TranslationResponse:
             "style": self.style.to_dict(),
             "model_input_preview": self.model_input_preview,
             "grammar_audit": dict(self.grammar_audit),
+            "linguistic_analysis": dict(self.linguistic_analysis),
         }

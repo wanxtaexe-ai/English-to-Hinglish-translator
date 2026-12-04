@@ -17,6 +17,9 @@ from hinglish.domain.models import (
 )
 from hinglish.gender.grammar import GenderGrammarAnalyzer
 from hinglish.gender.resolver import GenderResolver
+from hinglish.knowledge.bootstrap import open_knowledge_store
+from hinglish.knowledge.planner import LinguisticTranslationPlanner
+from hinglish.knowledge.store import KnowledgeStore
 from hinglish.storage.sqlite_store import SQLiteMemoryStore
 
 
@@ -49,8 +52,9 @@ def format_model_input(
     gender_conditioning: GenderConditioning,
     style: StyleConfig,
     emotion_hint: str = "",
+    linguistic_analysis: dict[str, Any] | None = None,
 ) -> str:
-    """Serialize bounded context + gender + style controls into a compact model input string."""
+    """Serialize bounded context + gender + style + linguistic plan into a compact model input string."""
     lines: list[str] = [
         "[TASK] Translate English to natural Roman Hinglish (Latin script only).",
         (
@@ -63,6 +67,9 @@ def format_model_input(
     ]
     if emotion_hint:
         lines.append(f"[EMOTION] {emotion_hint}")
+    if linguistic_analysis:
+        for cond_line in linguistic_analysis.get("prompt_conditioning_lines", []):
+            lines.append(cond_line)
     if gender_conditioning.agreement_hints:
         lines.append("[GENDER_GUIDE] " + " ".join(gender_conditioning.agreement_hints))
     if context_packet.hierarchy_summaries:
@@ -107,7 +114,7 @@ def format_model_input(
 
 
 class TranslationPipeline:
-    """End-to-end orchestrator uniting context, gender, storage, and pluggable backend."""
+    """End-to-end orchestrator uniting context, gender, linguistic knowledge, storage, and pluggable backend."""
 
     def __init__(
         self,
@@ -117,6 +124,8 @@ class TranslationPipeline:
         gender_resolver: GenderResolver | None = None,
         grammar_analyzer: GenderGrammarAnalyzer | None = None,
         budget: ContextBudget | None = None,
+        knowledge_store: KnowledgeStore | None = None,
+        linguistic_planner: LinguisticTranslationPlanner | None = None,
     ) -> None:
         self.store = store
         self.backend = backend
@@ -124,6 +133,8 @@ class TranslationPipeline:
         self.gender_resolver = gender_resolver or GenderResolver(store)
         self.grammar_analyzer = grammar_analyzer or GenderGrammarAnalyzer()
         self.budget = budget or ContextBudget()
+        self.knowledge_store = knowledge_store or open_knowledge_store()
+        self.linguistic_planner = linguistic_planner or LinguisticTranslationPlanner(self.knowledge_store)
 
     def health(self) -> dict[str, Any]:
         st = self.backend.status()
@@ -134,10 +145,12 @@ class TranslationPipeline:
                 "storage": "ready",
                 "hierarchical_context": "ready",
                 "gender_detection": "ready",
+                "linguistic_knowledge_base": "ready",
                 "subtitle_streaming": "ready",
                 "dataset_pipeline": "ready",
                 "evaluation_suite": "ready",
             },
+            "knowledge_summary": self.knowledge_store.summary_counts(),
         }
 
     def translate(self, req: TranslationRequest) -> TranslationResponse:
@@ -170,14 +183,27 @@ class TranslationPipeline:
             persist_inference=True,
         )
 
-        # 3. Build gender grammar conditioning & model input payload
+        # 3. Build gender grammar conditioning + full connected linguistic/pragmatic plan
         conditioning = self.grammar_analyzer.build_conditioning(gender_bundle)
+        linguistic_analysis = self.linguistic_planner.analyze(
+            source_text=text,
+            context_packet=packet,
+            gender_conditioning=conditioning,
+            style=req.style,
+            emotion_hint=req.emotion_hint,
+            situation_hint=req.situation_hint,
+            environment_hint=req.environment_hint,
+            profanity_mode=req.profanity_mode,
+            intensity_preference=req.intensity_preference,
+            register_override=req.register_override,
+        )
         model_input_preview = format_model_input(
             source_text=text,
             context_packet=packet,
             gender_conditioning=conditioning,
             style=req.style,
             emotion_hint=req.emotion_hint,
+            linguistic_analysis=linguistic_analysis,
         )
 
         # 4. Check backend availability (NEVER fake translation when model is unavailable)
@@ -198,9 +224,10 @@ class TranslationPipeline:
                 style=req.style,
                 model_input_preview=model_input_preview,
                 grammar_audit={},
+                linguistic_analysis=linguistic_analysis,
             )
 
-        # 5. Run real backend generation and audit grammatical gender agreement
+        # 5. Run real backend generation, audit grammatical gender agreement & strict Roman-only script purity
         outputs = self.backend.generate(
             source_text=text,
             context_packet=packet,
@@ -217,6 +244,8 @@ class TranslationPipeline:
             if primary
             else {}
         )
+        if primary:
+            audit["romanization_purity"] = self.linguistic_planner.romanizer.validate_roman_output(primary)
 
         if req.record_turn and req.context_node_id:
             self._record_and_maybe_compress(req, translated_text=primary)
@@ -234,6 +263,7 @@ class TranslationPipeline:
             style=req.style,
             model_input_preview=model_input_preview,
             grammar_audit=audit,
+            linguistic_analysis=linguistic_analysis,
         )
 
     def _record_and_maybe_compress(

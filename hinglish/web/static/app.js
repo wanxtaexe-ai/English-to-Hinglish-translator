@@ -141,6 +141,10 @@ async function handleTranslate() {
     style: $("style-mode").value,
     slang: $("slang-level").value,
     record_turn: $("record-turn").checked,
+    profanity_mode: $("profanity-mode")?.value || "preserve",
+    register_override: $("register-override")?.value || "auto",
+    situation_hint: $("situation-hint")?.value || null,
+    emotion_hint: $("emotion-hint")?.value?.trim() || "",
   };
 
   try {
@@ -180,6 +184,20 @@ async function handleTranslate() {
     $("budget-stats").textContent = `${pkt.total_chars} / ${pkt.budget_limit_chars} chars`;
     $("context-json").textContent = JSON.stringify(pkt, null, 2);
     $("prompt-preview").textContent = res.model_input_preview;
+
+    const la = res.linguistic_analysis || {};
+    const pr = la.pragmatics || {};
+    const gp = la.grammar_plan || {};
+    const senses = (la.disambiguated_senses || [])
+      .map((s) => `${s.token}→${s.selected_sense_id}`)
+      .join(", ");
+    $("linguistic-summary").innerHTML = `
+      <div class="meta-item"><strong>Intentions</strong>${escapeHtml((pr.intentions || []).join(", ") || "none")}</div>
+      <div class="meta-item"><strong>7-Axis Pragmatics</strong>Int:${pr.emotional_intensity ?? 0}/5 · Aggr:${pr.aggression ?? 0}/5 · Prof:${pr.profanity_level ?? 0}/5 · Exp:${pr.sexual_explicitness ?? 0}/5</div>
+      <div class="meta-item"><strong>Register &amp; Pronoun</strong>${escapeHtml(la.effective_controls?.effective_register || pr.social_register || "auto")} · <code>${escapeHtml(gp.honorific_pronoun || "tum")}</code></div>
+      <div class="meta-item"><strong>Disambiguated Senses</strong>${escapeHtml(senses || "open-vocab / none matched")}</div>
+    `;
+    $("linguistic-json").textContent = JSON.stringify(la, null, 2);
 
     if ($("char-scope").value) {
       await refreshScopeDetails($("char-scope").value);
@@ -315,6 +333,39 @@ async function handleAnalyzeSubtitles() {
   }
 }
 
+async function loadKnowledgeSummary() {
+  try {
+    const data = await api("/knowledge/summary");
+    const badge = $("kb-audit-badge");
+    badge.textContent = data.audit_all_passed
+      ? `Audit PASS (${data.audit_checks})`
+      : `Audit Issues (${data.audit_checks})`;
+    badge.className = data.audit_all_passed ? "badge badge-ok" : "badge badge-warn";
+
+    const c = data.table_counts || {};
+    const l = data.lexicon_by_language || {};
+    $("kb-stats").innerHTML = `
+      <div class="meta-item"><strong>Multilingual Lexicon</strong>${c.lexical_entries || 0} entries (en:${l.en || 0}, hi:${l.hi || 0}, ur:${l.ur || 0})</div>
+      <div class="meta-item"><strong>Senses &amp; Concepts</strong>${c.word_senses || 0} senses · ${c.concepts || 0} concepts</div>
+      <div class="meta-item"><strong>Expressions &amp; Ladders</strong>${c.expressions || 0} expressions · ${c.expression_ladders || 0} ladders</div>
+      <div class="meta-item"><strong>Context &amp; Contrastive</strong>${c.contextual_examples || 0} contextual · ${c.contrastive_examples || 0} negative</div>
+    `;
+  } catch (err) {
+    $("kb-audit-badge").textContent = "Unavailable";
+  }
+}
+
+async function handleKnowledgeLookup() {
+  const q = $("kb-query").value.trim();
+  if (!q) return;
+  try {
+    const data = await api(`/knowledge/lookup?q=${encodeURIComponent(q)}`);
+    $("kb-lookup-out").textContent = JSON.stringify(data, null, 2);
+  } catch (err) {
+    $("kb-lookup-out").textContent = `Lookup error: ${err.message}`;
+  }
+}
+
 function wireEvents() {
   $("btn-translate").addEventListener("click", handleTranslate);
   $("btn-create-ctx").addEventListener("click", handleCreateContext);
@@ -322,6 +373,7 @@ function wireEvents() {
   $("btn-save-gloss").addEventListener("click", handleSaveGlossary);
   $("btn-compress-ctx").addEventListener("click", handleCompressContext);
   $("btn-analyze-sub").addEventListener("click", handleAnalyzeSubtitles);
+  $("btn-kb-lookup").addEventListener("click", handleKnowledgeLookup);
   $("char-scope").addEventListener("change", (e) => refreshScopeDetails(e.target.value));
 
   $("sub-file").addEventListener("change", async (e) => {
@@ -339,3 +391,4 @@ setupTabs();
 wireEvents();
 loadHealth();
 refreshContexts();
+loadKnowledgeSummary();

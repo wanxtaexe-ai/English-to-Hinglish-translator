@@ -121,6 +121,41 @@ class _RequestHandler(BaseHTTPRequestHandler):
             self._send_json(pipeline.health())
             return
 
+        if path == "/api/knowledge/summary":
+            from hinglish.knowledge.validator import KnowledgeValidator
+
+            kb = pipeline.knowledge_store
+            lang_counts = {
+                r["language_id"]: r["cnt"]
+                for r in kb.query_all("SELECT language_id, COUNT(*) AS cnt FROM lexical_entries GROUP BY language_id")
+            }
+            audit = KnowledgeValidator(kb).audit_database()
+            self._send_json(
+                {
+                    "table_counts": kb.summary_counts(),
+                    "lexicon_by_language": lang_counts,
+                    "audit_all_passed": audit["all_passed"],
+                    "audit_checks": f"{audit['checks_passed']}/{audit['checks_total']}",
+                }
+            )
+            return
+
+        if path == "/api/knowledge/lookup":
+            query = str((qs.get("q") or [""])[0]).strip()
+            if not query:
+                self._send_error_json("q query parameter is required")
+                return
+            kb = pipeline.knowledge_store
+            self._send_json(
+                {
+                    "query": query,
+                    "lexical_entries": kb.lookup_word(query),
+                    "matched_expressions": kb.match_expressions(query, limit=6),
+                    "contextual_examples": kb.search_contextual_examples(query, limit=4),
+                }
+            )
+            return
+
         if path == "/api/contexts":
             level_raw = (qs.get("level") or [None])[0]
             parent_id = (qs.get("parent_id") or [None])[0]
@@ -259,6 +294,23 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._handle_subtitle_analyze(body)
                 return
 
+            if path == "/api/knowledge/analyze":
+                text = str(body.get("text", "")).strip()
+                if not text:
+                    self._send_error_json("text is required")
+                    return
+                plan = pipeline.linguistic_planner.analyze(
+                    source_text=text,
+                    emotion_hint=str(body.get("emotion_hint", "")).strip(),
+                    situation_hint=(str(body.get("situation_hint", "")).strip() or None),
+                    environment_hint=(str(body.get("environment_hint", "")).strip() or None),
+                    profanity_mode=str(body.get("profanity_mode", "preserve")).lower(),
+                    intensity_preference=str(body.get("intensity_preference", "preserve")).lower(),
+                    register_override=str(body.get("register_override", "auto")).lower(),
+                )
+                self._send_json(plan)
+                return
+
             self._send_error_json("Unknown API endpoint", HTTPStatus.NOT_FOUND)
         except (ValueError, KeyError) as exc:
             self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
@@ -291,6 +343,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
             emotion_hint=str(body.get("emotion_hint", "")).strip(),
             style=style,
             record_turn=bool(body.get("record_turn", False)),
+            profanity_mode=str(body.get("profanity_mode", "preserve")).lower(),
+            intensity_preference=str(body.get("intensity_preference", "preserve")).lower(),
+            register_override=str(body.get("register_override", "auto")).lower(),
+            situation_hint=(str(body.get("situation_hint", "")).strip() or None),
+            environment_hint=(str(body.get("environment_hint", "")).strip() or None),
         )
         resp = self.server.pipeline.translate(req)
         self._send_json(resp.to_dict())
