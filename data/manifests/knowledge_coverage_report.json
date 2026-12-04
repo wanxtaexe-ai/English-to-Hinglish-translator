@@ -1,0 +1,319 @@
+{
+  "generated_at": "2026-12-04T21:21:12.570022+00:00",
+  "database_path": "data/hinglish_knowledge.sqlite3",
+  "table_counts": {
+    "provenance_sources": 7,
+    "semantic_domains": 54,
+    "concepts": 166,
+    "lexical_entries": 132,
+    "word_senses": 167,
+    "sense_translations": 167,
+    "lexical_relations": 18,
+    "morphology_rules": 11,
+    "verb_constructions": 13,
+    "grammar_rules": 11,
+    "phonology_units": 26,
+    "romanization_variants": 28,
+    "expressions": 45,
+    "expression_ladders": 8,
+    "world_entities": 14,
+    "world_relations": 10,
+    "emotions": 21,
+    "intentions": 39,
+    "events": 10,
+    "environments": 21,
+    "situations": 10,
+    "relationship_rules": 11,
+    "contextual_examples": 27,
+    "contrastive_examples": 13
+  },
+  "audit": {
+    "all_passed": true,
+    "checks_passed": 9,
+    "checks_total": 9,
+    "checks": {
+      "provenance_license_gate": {
+        "passed": true,
+        "total_sources": 7,
+        "blocked_accepted": [],
+        "eval_only_leaked_to_training": []
+      },
+      "multilingual_separation": {
+        "passed": true,
+        "language_counts": {
+          "en": 43,
+          "hi": 48,
+          "ur": 41
+        },
+        "shared_hi_ur_entries": 63,
+        "invalid_languages": []
+      },
+      "polysemy_coverage": {
+        "passed": true,
+        "polysemous_entries_with_3plus_senses": 12,
+        "examples": [
+          "break(4)",
+          "charge(4)",
+          "cool(4)",
+          "drop(3)",
+          "fire(4)",
+          "get(6)",
+          "hot(4)",
+          "light(5)",
+          "line(4)",
+          "miss(3)",
+          "scene(3)",
+          "sick(3)"
+        ]
+      },
+      "romanization_script_purity": {
+        "passed": true,
+        "violations": []
+      },
+      "pragmatic_axis_independence": {
+        "passed": true,
+        "high_profanity_zero_aggression_count": 1,
+        "high_intensity_zero_profanity_count": 6,
+        "dedicated_slur_classification_count": 1
+      },
+      "synthetic_provenance_honesty": {
+        "passed": true,
+        "synthetic_total": 9,
+        "misclassified_synthetic_rows": []
+      },
+      "contrastive_error_class_coverage": {
+        "passed": true,
+        "covered_count": 11,
+        "missing_classes": []
+      },
+      "contextual_granularity_coverage": {
+        "passed": true,
+        "covered_count": 9,
+        "missing_granularities": []
+      },
+      "sqlite_foreign_key_integrity": {
+        "passed": true,
+        "violation_count": 0
+      }
+    }
+  },
+  "lexicon_by_language": {
+    "en": 43,
+    "hi": 48,
+    "ur": 41
+  },
+  "expressions_by_type": {
+    "apology": 1,
+    "compliment": 1,
+    "discourse_marker": 1,
+    "erotic": 1,
+    "explicit_adult": 1,
+    "fixed_expression": 5,
+    "flirting": 1,
+    "idiom": 11,
+    "insult": 7,
+    "interjection": 2,
+    "phrasal_verb": 2,
+    "proverb": 1,
+    "reassurance": 1,
+    "romance": 1,
+    "sarcasm": 2,
+    "sensual": 2,
+    "slang_phrase": 3,
+    "threat": 1,
+    "warning": 1
+  },
+  "expressions_by_profanity_level": {
+    "0": 33,
+    "1": 1,
+    "2": 5,
+    "3": 2,
+    "4": 3,
+    "5": 1
+  },
+  "environments_by_type": {
+    "physical": 9,
+    "psychological": 6,
+    "social": 6
+  },
+  "intentions_by_family": {
+    "cognitive": 4,
+    "conflict": 8,
+    "emotional": 6,
+    "informational": 5,
+    "interactive": 5,
+    "persuasive": 6,
+    "playful": 5
+  },
+  "contextual_examples_by_granularity": {
+    "character": 2,
+    "dialogue": 2,
+    "episode": 1,
+    "idiom": 1,
+    "phrase": 1,
+    "scene": 1,
+    "sense": 5,
+    "sentence": 12,
+    "word": 1
+  },
+  "contextual_examples_provenance_matrix": [
+    {
+      "source_type": "project_authored",
+      "governance_status": "accepted",
+      "review_status": "auto_validated",
+      "cnt": 18
+    },
+    {
+      "source_type": "synthetic",
+      "governance_status": "accepted",
+      "review_status": "unreviewed",
+      "cnt": 8
+    },
+    {
+      "source_type": "synthetic",
+      "governance_status": "quarantined",
+      "review_status": "unreviewed",
+      "cnt": 1
+    }
+  ],
+  "contrastive_examples_by_error_type": {
+    "context_mismatch": 1,
+    "excessive_profanity": 1,
+    "grammar_error": 2,
+    "inappropriate_register": 1,
+    "insufficient_intensity": 1,
+    "semantic_error": 2,
+    "unnatural_code_switching": 1,
+    "wrong_character_voice": 1,
+    "wrong_gender_agreement": 1,
+    "wrong_intention": 1,
+    "wrong_tone": 1
+  },
+  "provenance_sources": [
+    {
+      "source_id": "prov_ai4bharat_bpcc_h_daily",
+      "name": "AI4Bharat BPCC-H-Daily",
+      "publisher": "AI4Bharat",
+      "version": "bpcc-seed-v1",
+      "license": "CC-BY-4.0",
+      "commercial_allowed": 1,
+      "origin_type": "licensed_external",
+      "languages_json": "[\"en\", \"hi\"]",
+      "scripts_json": "[\"Latn\", \"Deva\"]",
+      "permitted_use": "Category 2 English->Hindi everyday source material for controlled synthesis (strictly exclude BPCC-Mined).",
+      "restrictions": "Requires Hugging Face download outside blocked sandbox; verify exact hin_Deva row count upon acquisition.",
+      "quality_notes": "",
+      "url": "https://huggingface.co/datasets/ai4bharat/BPCC",
+      "review_status": "unreviewed",
+      "created_at": "2026-12-04T21:21:12+00:00"
+    },
+    {
+      "source_id": "prov_ai4bharat_in22_conv",
+      "name": "AI4Bharat IN22-Conv",
+      "publisher": "AI4Bharat",
+      "version": "1.0",
+      "license": "CC-BY-4.0",
+      "commercial_allowed": 1,
+      "origin_type": "licensed_external",
+      "languages_json": "[\"en\", \"hi\"]",
+      "scripts_json": "[\"Latn\", \"Deva\"]",
+      "permitted_use": "Strictly held-out conversational evaluation benchmark (1,503 multi-turn sentences).",
+      "restrictions": "EVALUATION ONLY — NEVER include in model training splits.",
+      "quality_notes": "",
+      "url": "https://huggingface.co/datasets/ai4bharat/IN22-Conv",
+      "review_status": "unreviewed",
+      "created_at": "2026-12-04T21:21:12+00:00"
+    },
+    {
+      "source_id": "prov_google_dakshina_hi",
+      "name": "Google Research Dakshina v1.0 (Hindi Subset)",
+      "publisher": "Google Research",
+      "version": "1.0",
+      "license": "CC-BY-SA-4.0",
+      "commercial_allowed": 1,
+      "origin_type": "licensed_external",
+      "languages_json": "[\"hi\"]",
+      "scripts_json": "[\"Deva\", \"hi-roman\"]",
+      "permitted_use": "Category 3 Romanization and spelling-variant calibration only (10,000 sentences + attested lexicon).",
+      "restrictions": "Not En->Hinglish parallel data; ShareAlike applies if redistributing derived lexicon.",
+      "quality_notes": "",
+      "url": "https://github.com/google-research-datasets/dakshina",
+      "review_status": "unreviewed",
+      "created_at": "2026-12-04T21:21:12+00:00"
+    },
+    {
+      "source_id": "prov_hinglish_top_human",
+      "name": "Google Research Hinglish-TOP (Human Annotated Subset)",
+      "publisher": "Google Research",
+      "version": "2023-github",
+      "license": "Apache-2.0",
+      "commercial_allowed": 1,
+      "origin_type": "licensed_external",
+      "languages_json": "[\"en\", \"hi-Latn\"]",
+      "scripts_json": "[\"Latn\", \"hi-Latn\"]",
+      "permitted_use": "Approved training corpus (9,797 cleaned unique rows on disk; task-oriented domain).",
+      "restrictions": "Task-oriented voice-assistant domain; preserve Apache-2.0 attribution.",
+      "quality_notes": "",
+      "url": "https://github.com/google-research-datasets/Hinglish-TOP-Dataset",
+      "review_status": "auto_validated",
+      "created_at": "2026-12-04T21:21:12+00:00"
+    },
+    {
+      "source_id": "prov_opus_tatoeba_en_hi",
+      "name": "OPUS Tatoeba English-Hindi (v2026-07-08)",
+      "publisher": "Tatoeba / OPUS",
+      "version": "v2026-07-08",
+      "license": "CC-BY-2.0-FR",
+      "commercial_allowed": 1,
+      "origin_type": "licensed_external",
+      "languages_json": "[\"en\", \"hi\"]",
+      "scripts_json": "[\"Latn\", \"Deva\"]",
+      "permitted_use": "Category 2 English->Hindi source material for controlled Hinglish synthesis (11,201 pairs audited; blocked in sandbox bash egress).",
+      "restrictions": "Source En->Hi only; requires CC-BY-2.0-FR attribution; download from internet-enabled host.",
+      "quality_notes": "",
+      "url": "https://object.pouta.csc.fi/OPUS-Tatoeba/v2026-07-08/moses/en-hi.txt.zip",
+      "review_status": "unreviewed",
+      "created_at": "2026-12-04T21:21:12+00:00"
+    },
+    {
+      "source_id": "prov_project_linguistics_v1",
+      "name": "Project Multilingual Linguistic Knowledge Base v1",
+      "publisher": "English-to-Hinglish-translator project",
+      "version": "1.0.0",
+      "license": "Apache-2.0 (project-authored)",
+      "commercial_allowed": 1,
+      "origin_type": "project_authored",
+      "languages_json": "[\"en\", \"hi\", \"ur\", \"hi-Latn\"]",
+      "scripts_json": "[\"Latn\", \"Deva\", \"Arab\", \"hi-Latn\"]",
+      "permitted_use": "Full commercial and research use across linguistic analysis, planning, evaluation, and training conditioning.",
+      "restrictions": "Auto-validated project-authored linguistic resources; NOT human-reviewed gold until explicitly reviewed by bilingual human annotators.",
+      "quality_notes": "Structured, normalized, and validated by automated governance checks.",
+      "url": "",
+      "review_status": "auto_validated",
+      "created_at": "2026-12-04T21:21:12+00:00"
+    },
+    {
+      "source_id": "prov_project_pilot_synthetic_v1",
+      "name": "Project Controlled Compositional Hinglish Pilot v1",
+      "publisher": "English-to-Hinglish-translator project",
+      "version": "1.0.0",
+      "license": "project-internal-synthetic",
+      "commercial_allowed": 1,
+      "origin_type": "controlled_synthetic",
+      "languages_json": "[\"en\", \"hi-Latn\"]",
+      "scripts_json": "[\"Latn\", \"hi-Latn\"]",
+      "permitted_use": "Small-scale controlled synthetic pilot and evaluation analysis only; strictly segregated from human-authored data.",
+      "restrictions": "Never label as human-authored or human-reviewed gold.",
+      "quality_notes": "Generated via compositional linguistic planner and audited by automated QC validator.",
+      "url": "",
+      "review_status": "unreviewed",
+      "created_at": "2026-12-04T21:21:12+00:00"
+    }
+  ],
+  "honest_gaps_and_next_steps": [
+    "Open-vocabulary lexical scale: Core curated multilingual lexicon demonstrates polysemy, Hindi/Urdu separation, and keep_english behavior, but needs bulk import of approved open datasets (OPUS Tatoeba en-hi, AI4Bharat BPCC-H-Daily, Google Dakshina Hindi Romanization lexicon) from an environment with external HF/OPUS egress.",
+    "Human native-speaker review: Curated foundation examples are 'auto_validated' and pilot synthetic examples are 'unreviewed' (gold=False). Human bilingual review is still required before assigning human_reviewed or gold status.",
+    "Neural MT backend: TranslationPipeline integrates the complete linguistic planner and prompt conditioning, while UnconfiguredNeuralBackend honestly reports available=False until a local/remote model checkpoint is trained or configured.",
+    "Regional dialects & niche technical domains: Foundational Hindi-Urdu urban Hinglish is covered; regional sub-dialects (Bhojpuri/Punjabi/Dakhini-tinged Hinglish) and specialized legal/medical jargon remain light and extensible."
+  ]
+}
