@@ -1,0 +1,44 @@
+{
+  "profile_name": "user_anime_hinglish_v1",
+  "description": "Clean, natural Roman Hinglish anime subtitle style calibrated from user-authored fansub preferences (non-copyrighted rules & orthography only).",
+  "script_policy": {
+    "output_script": "Latn",
+    "forbid_devanagari": true,
+    "forbid_perso_arabic": true,
+    "preserve_anime_title_brackets": ["「", "」"],
+    "preserve_em_dash_interruptions": true
+  },
+  "orthography_preferences": {
+    "first_person_pronoun": "main",
+    "in_postposition": "mein",
+    "copula_1sg": "hoon",
+    "negation": "nahi",
+    "third_person_distal": "woh",
+    "third_person_proximal": "yeh",
+    "more_adverb": "zyada",
+    "why_question": "kyun",
+    "very_intensifier": "bahut",
+    "but_or_on": "par / pe",
+    "exclamations": ["abey", "arey", "khair", "waise"],
+    "avoid_sms_shorthand": ["nhi", "hu", "hun", "mai", "wo", "ye", "voh", "vo", "bohot", "bohat", "jyada", "jada", "kyu", "kyo"]
+  },
+  "anime_conventions": {
+    "preserve_japanese_honorifics": ["-senpai", "-kun", "-chan", "-san", "-sama", "-sensei"],
+    "preserve_stutters_and_cutoffs": true,
+    "preserve_short_exclamations_when_natural": ["Huh?", "Checkmate.", "Episode N", "Demon?!", "Sorry", "Please"],
+    "keep_natural_english_terms": [
+      "school", "academy", "club", "class", "president", "third year",
+      "sorry", "please", "date", "girlfriend", "boyfriend", "master",
+      "family", "morning", "time", "mission", "power", "harem",
+      "depend karta hai", "cancel", "phone", "message"
+    ]
+  },
+  "register_and_tone": {
+    "honorific_mapping": {
+      "peers_and_friends": "tum / tu (banter or hostility)",
+      "senpai_elders_formal": "aap (or respectful tum depending on closeness)"
+    },
+    "preserve_source_adult_and_comedic_bluntness": true,
+    "never_guess_unknown_gender": true
+  }
+}
