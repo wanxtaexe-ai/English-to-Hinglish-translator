@@ -267,8 +267,8 @@ class TestTrainingScaffold(unittest.TestCase):
             gen_summary = cmd_generate(gen_args)
             self.assertTrue(gen_summary["direct_en_to_hi_latn"])
             self.assertTrue(gen_summary["forbid_intermediate_hindi_step"])
-            self.assertEqual(gen_summary["prompt_version"], "qwen_direct_hinglish_v2")
-            self.assertEqual(gen_summary["few_shot_example_pairs"], 10)
+            self.assertEqual(gen_summary["prompt_version"], "qwen_direct_hinglish_v3_adaptive")
+            self.assertEqual(gen_summary["few_shot_example_pairs"], 12)
             self.assertEqual(gen_summary["accepted_this_run"], 2)
             self.assertEqual(gen_summary["rejected_this_run"], 3)
             self.assertIn("non_roman_script_leak", gen_summary["rejection_breakdown"])
@@ -471,6 +471,24 @@ class TestTrainingScaffold(unittest.TestCase):
             self.assertEqual(modes["Don't give up just yet!"], "standard")
             self.assertEqual(modes["Are you seriously running away right now?"], "standard")
             self.assertEqual(modes["What the hell do you think you're doing?"], "mature")
+
+            # Verify merge-pools deduplicates across built-in + personal pools cleanly
+            from scripts.distill_hinglish_dataset import cmd_merge_pools
+            pool_b = tmp_path / "pool_b.jsonl"
+            pool_b.write_text(
+                json.dumps({"id": "b1", "source_text": "Don't give up just yet!", "mode": "standard"}) + "\n"
+                + json.dumps({"id": "b2", "source_text": "We have to finish this raid before sunrise!", "mode": "standard"}) + "\n",
+                encoding="utf-8",
+            )
+            merged_out = tmp_path / "merged.jsonl"
+            m_args = parser.parse_args(
+                ["merge-pools", "--pool", str(out_pool), "--pool", str(pool_b), "--output", str(merged_out), "--seed", "42"]
+            )
+            m_summary = cmd_merge_pools(m_args)
+            self.assertEqual(m_summary["total_merged_lines"], 4)
+            self.assertEqual(m_summary["cross_pool_duplicates_dropped"], 1)
+            self.assertEqual(m_summary["mode_breakdown"]["standard"], 3)
+            self.assertEqual(m_summary["mode_breakdown"]["mature"], 1)
 
 
 if __name__ == "__main__":

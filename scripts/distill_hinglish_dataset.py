@@ -36,6 +36,7 @@ import csv
 import hashlib
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -1085,15 +1086,17 @@ class VLLMTeacherBackend(BaseTeacherBackend):
         *,
         tokenizer_id: str | None = None,
         tensor_parallel_size: int = 1,
-        gpu_memory_utilization: float = 0.85,
-        max_model_len: int = 2048,
-        max_num_seqs: int = 32,
+        gpu_memory_utilization: float = 0.90,
+        max_model_len: int = 1536,
+        max_num_seqs: int = 64,
         quantization: str | None = "auto",
         language_model_only: bool = True,
+        enable_prefix_caching: bool = True,
         enforce_eager: bool = True,
         temperature: float = 0.25,
-        top_p: float = 0.9,
-        max_tokens: int = 160,
+        top_p: float = 0.85,
+        repetition_penalty: float = 1.05,
+        max_tokens: int = 96,
     ) -> None:
         from transformers import AutoTokenizer  # type: ignore
         from vllm import LLM, SamplingParams  # type: ignore
@@ -1113,6 +1116,7 @@ class VLLMTeacherBackend(BaseTeacherBackend):
             "gpu_memory_utilization": gpu_memory_utilization,
             "max_model_len": max_model_len,
             "max_num_seqs": max_num_seqs,
+            "enable_prefix_caching": enable_prefix_caching,
             "enforce_eager": enforce_eager,
             "trust_remote_code": True,
         }
@@ -1124,20 +1128,28 @@ class VLLMTeacherBackend(BaseTeacherBackend):
             llm_kwargs["language_model_only"] = True
 
         self.tokenizer = AutoTokenizer.from_pretrained(resolved_tokenizer or model_id, trust_remote_code=True)
-        try:
-            self.llm = LLM(**llm_kwargs)
-        except TypeError as exc:
-            # Older vLLM versions without `language_model_only` kwarg
-            if "language_model_only" in str(exc) and "language_model_only" in llm_kwargs:
-                llm_kwargs.pop("language_model_only", None)
+        # Try with prefix caching + language_model_only first; gracefully degrade unsupported flags
+        for attempt in range(3):
+            try:
                 self.llm = LLM(**llm_kwargs)
-            else:
+                break
+            except (TypeError, ValueError, RuntimeError) as exc:
+                msg = str(exc).lower()
+                if "language_model_only" in msg and "language_model_only" in llm_kwargs:
+                    llm_kwargs.pop("language_model_only", None)
+                    continue
+                if ("prefix" in msg or "mamba" in msg or "cache" in msg) and llm_kwargs.get("enable_prefix_caching"):
+                    llm_kwargs["enable_prefix_caching"] = False
+                    continue
+                if attempt == 2:
+                    raise
                 raise
         self.sampling_params = SamplingParams(
             temperature=temperature,
             top_p=top_p,
+            repetition_penalty=repetition_penalty,
             max_tokens=max_tokens,
-            stop=["\n\n"],
+            stop=["\n", "<|im_end|>"],
         )
 
     def translate_batch(
@@ -1414,6 +1426,9 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
     checkpoint_path = out_dir / "processed_ids.txt"
 
     processed_ids: set[str] = set()
+    # If resuming on a fresh Colab/Kaggle machine with HF Hub backup, pull saved progress first!
+    if args.resume and not checkpoint_path.exists() and getattr(args, "hf_push_repo", None):
+        pull_distill_dir_from_hf(out_dir, args.hf_push_repo)
     if args.resume and checkpoint_path.exists():
         processed_ids = {
             ln.strip()
@@ -1452,6 +1467,7 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
             max_num_seqs=args.max_num_seqs,
             quantization=args.quantization,
             language_model_only=not args.keep_vision_encoder,
+            enable_prefix_caching=not args.no_prefix_caching,
             enforce_eager=args.enforce_eager,
             temperature=args.temperature,
             max_tokens=args.max_tokens,
@@ -1517,6 +1533,11 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
             acc_fh.flush()
             rej_fh.flush()
             ckpt_fh.flush()
+            try:
+                os.fsync(acc_fh.fileno())
+                os.fsync(ckpt_fh.fileno())
+            except OSError:
+                pass
 
             done = offset + len(batch)
             elapsed = max(0.001, time.time() - start_ts)
@@ -1527,6 +1548,25 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
                     f"{done / elapsed:.1f} lines/sec",
                     file=sys.stderr,
                 )
+
+            hf_sync_every = int(getattr(args, "hf_sync_every", 0) or 0)
+            if (
+                getattr(args, "hf_push_repo", None)
+                and hf_sync_every > 0
+                and done < len(pending_items)
+                and (done // hf_sync_every) > ((done - len(batch)) // hf_sync_every)
+            ):
+                try:
+                    push_distill_dir_to_hf(
+                        out_dir,
+                        args.hf_push_repo,
+                        private=not getattr(args, "public_hf", False),
+                    )
+                    if not args.quiet:
+                        print(f"[distill] Synced checkpoint ({done} rows) to HF Hub: {args.hf_push_repo}", file=sys.stderr)
+                except Exception as sync_exc:
+                    if not args.quiet:
+                        print(f"[distill] Periodic HF sync warning (local Drive copy safe): {sync_exc}", file=sys.stderr)
 
     summary = {
         "command": "generate",
@@ -1561,6 +1601,31 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
     return summary
 
 
+def pull_distill_dir_from_hf(out_dir: Path, repo_id: str) -> bool:
+    """Download existing checkpoint files from HF Dataset Hub for seamless cross-machine resume."""
+    try:
+        from huggingface_hub import hf_hub_download  # type: ignore
+    except ImportError:
+        return False
+    pulled_any = False
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for fname in ("distilled_train.jsonl", "processed_ids.txt", "distill_report.json"):
+        try:
+            cached = Path(
+                hf_hub_download(
+                    repo_id=repo_id,
+                    filename=fname,
+                    repo_type="dataset",
+                    token=os.environ.get("HF_TOKEN") or True,
+                )
+            )
+            (out_dir / fname).write_bytes(cached.read_bytes())
+            pulled_any = True
+        except Exception:
+            continue
+    return pulled_any
+
+
 def push_distill_dir_to_hf(out_dir: Path, repo_id: str, *, private: bool = True) -> str:
     """Upload distilled dataset artifacts to Hugging Face Hub (supports 50 GB+ files)."""
     from huggingface_hub import HfApi  # type: ignore
@@ -1577,6 +1642,62 @@ def push_distill_dir_to_hf(out_dir: Path, repo_id: str, *, private: bool = True)
                 repo_type="dataset",
             )
     return f"https://huggingface.co/datasets/{repo_id}"
+
+
+def cmd_merge_pools(args: argparse.Namespace) -> dict[str, Any]:
+    """Merge multiple curated source pools (e.g., 220k built-in + 80k personal) without duplicates or leakage."""
+    heldout_keys = load_heldout_source_keys(Path(args.val_path), Path(args.test_path))
+    seen_keys: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    pool_counts: dict[str, int] = {}
+    mode_counts: Counter[str] = Counter()
+    duplicates_dropped = 0
+
+    for pool_str in args.pool:
+        p = Path(pool_str)
+        if not p.exists():
+            pool_counts[str(p)] = 0
+            continue
+        added = 0
+        with p.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                item = json.loads(line)
+                ckey = canonical_key_text(str(item.get("source_text") or ""))
+                if not ckey or ckey in heldout_keys:
+                    continue
+                if ckey in seen_keys:
+                    duplicates_dropped += 1
+                    continue
+                seen_keys.add(ckey)
+                merged.append(item)
+                mode_counts[str(item.get("mode") or "standard")] += 1
+                added += 1
+        pool_counts[str(p)] = added
+
+    if not args.no_shuffle:
+        rng = random.Random(int(args.seed))
+        rng.shuffle(merged)
+
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", encoding="utf-8") as fh:
+        for obj in merged:
+            fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+    summary = {
+        "command": "merge-pools",
+        "output_path": str(out_path),
+        "total_merged_lines": len(merged),
+        "cross_pool_duplicates_dropped": duplicates_dropped,
+        "pool_contributions": pool_counts,
+        "mode_breakdown": dict(mode_counts),
+        "shuffled_seed": None if args.no_shuffle else int(args.seed),
+    }
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return summary
 
 
 def cmd_push_hf(args: argparse.Namespace) -> dict[str, Any]:
@@ -1694,27 +1815,37 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--backend", choices=["vllm", "transformers", "mock"], default="vllm")
     p_gen.add_argument("--style-profile", default=str(DEFAULT_STYLE_PROFILE))
     p_gen.add_argument("--prompt-config", default=str(DEFAULT_PROMPT_CONFIG), help="Editable JSON file with Qwen translation rules, mode instructions & few-shot Hinglish examples.")
-    p_gen.add_argument("--batch-size", type=int, default=32)
+    p_gen.add_argument("--batch-size", type=int, default=128)
     p_gen.add_argument("--tensor-parallel-size", type=int, default=1, help="1 for Colab T4, 2 for Kaggle T4 x2.")
-    p_gen.add_argument("--gpu-memory-utilization", type=float, default=0.85)
-    p_gen.add_argument("--max-model-len", type=int, default=2048)
-    p_gen.add_argument("--max-num-seqs", type=int, default=32, help="Max concurrent vLLM sequences (32 is T4-safe for Qwen3.5 hybrid attention).")
+    p_gen.add_argument("--gpu-memory-utilization", type=float, default=0.90)
+    p_gen.add_argument("--max-model-len", type=int, default=1536)
+    p_gen.add_argument("--max-num-seqs", type=int, default=64, help="Max concurrent vLLM sequences (64 maximizes T4 throughput with 1536 ctx).")
     p_gen.add_argument("--quantization", default="auto", help="auto (reads config.json: compressed-tensors/awq/gptq), compressed-tensors, awq, gptq, bitsandbytes, or none.")
     p_gen.add_argument("--keep-vision-encoder", action="store_true", help="Keep VLM vision encoder loaded (default skips it via language_model_only=True to save ~2GB VRAM on T4).")
+    p_gen.add_argument("--no-prefix-caching", action="store_true", help="Disable vLLM automatic prefix caching (enabled by default to speed up few-shot prompts).")
     p_gen.add_argument("--enforce-eager", action="store_true", default=True, help="Enable eager mode on Tesla T4 (sm_75) to avoid CUDA graph / Mamba cache OOM.")
     p_gen.add_argument("--no-enforce-eager", dest="enforce_eager", action="store_false", help="Enable CUDA graphs on newer GPUs (L4/A100/H100).")
     p_gen.add_argument("--no-4bit", action="store_true", help="Disable 4-bit bitsandbytes in transformers fallback.")
     p_gen.add_argument("--temperature", type=float, default=0.25)
-    p_gen.add_argument("--max-tokens", type=int, default=160)
+    p_gen.add_argument("--max-tokens", type=int, default=96)
     p_gen.add_argument("--strict-spelling", action="store_true", help="Reject outputs containing SMS shorthand listed in anime_style_profile.json.")
-    p_gen.add_argument("--resume", action="store_true", help="Resume from processed_ids.txt without re-translating done rows.")
+    p_gen.add_argument("--resume", action="store_true", help="Resume from processed_ids.txt (or HF Hub backup) without re-translating done rows.")
     p_gen.add_argument("--limit", type=int, default=0, help="Optional cap on lines processed in this run (0 = all).")
     p_gen.add_argument("--val-path", default=str(DEFAULT_VAL_PATH))
     p_gen.add_argument("--test-path", default=str(DEFAULT_TEST_PATH))
     p_gen.add_argument("--dry-run", action="store_true", help="Use mock teacher locally for zero-GPU pipeline verification.")
-    p_gen.add_argument("--hf-push-repo", default=None, help="Optional HF Dataset repo (e.g. username/hinglish-300k-direct) to upload checkpoint after run.")
+    p_gen.add_argument("--hf-push-repo", default=None, help="Optional HF Dataset repo (e.g. username/hinglish-300k-direct) for immediate periodic + final backup.")
+    p_gen.add_argument("--hf-sync-every", type=int, default=5000, help="Auto-sync progress to HF Dataset Hub every N rows during long runs (0 = end of run only).")
     p_gen.add_argument("--public-hf", action="store_true", help="Make pushed HF dataset public (default: private).")
     p_gen.add_argument("--quiet", action="store_true")
+
+    p_merge = sub.add_parser("merge-pools", help="Merge multiple curated pools (e.g. 220k built-in + 80k personal) into one shuffled pool.")
+    p_merge.add_argument("--pool", action="append", required=True, help="Input pool JSONL path (repeat for multiple pools).")
+    p_merge.add_argument("--output", required=True, help="Merged output pool JSONL path.")
+    p_merge.add_argument("--seed", type=int, default=42)
+    p_merge.add_argument("--no-shuffle", action="store_true")
+    p_merge.add_argument("--val-path", default=str(DEFAULT_VAL_PATH))
+    p_merge.add_argument("--test-path", default=str(DEFAULT_TEST_PATH))
 
     p_aud = sub.add_parser("audit", help="Audit distilled JSONL for zero leakage, Roman purity & training readiness.")
     p_aud.add_argument("--input-jsonl", required=True)
@@ -1738,6 +1869,8 @@ def main(argv: list[str] | None = None) -> int:
         cmd_generate(args)
     elif args.subcommand == "audit":
         cmd_audit(args)
+    elif args.subcommand == "merge-pools":
+        cmd_merge_pools(args)
     elif args.subcommand == "push-hf":
         cmd_push_hf(args)
     return 0
