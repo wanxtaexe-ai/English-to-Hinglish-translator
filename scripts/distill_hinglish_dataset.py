@@ -1165,6 +1165,7 @@ class VLLMTeacherBackend(BaseTeacherBackend):
             "max_model_len": max_model_len,
             "max_num_seqs": max_num_seqs,
             "enable_prefix_caching": enable_prefix_caching,
+            "enable_chunked_prefill": True,
             "enforce_eager": enforce_eager,
             "trust_remote_code": True,
         }
@@ -1176,8 +1177,8 @@ class VLLMTeacherBackend(BaseTeacherBackend):
             llm_kwargs["language_model_only"] = True
 
         self.tokenizer = AutoTokenizer.from_pretrained(resolved_tokenizer or model_id, trust_remote_code=True)
-        # Try with prefix caching + language_model_only first; gracefully degrade unsupported flags
-        for attempt in range(3):
+        # Try max-speed config first; gracefully degrade unsupported flags or T4 KV-cache OOM
+        for attempt in range(6):
             try:
                 self.llm = LLM(**llm_kwargs)
                 break
@@ -1186,16 +1187,33 @@ class VLLMTeacherBackend(BaseTeacherBackend):
                 if "language_model_only" in msg and "language_model_only" in llm_kwargs:
                     llm_kwargs.pop("language_model_only", None)
                     continue
+                if "chunked_prefill" in msg and "enable_chunked_prefill" in llm_kwargs:
+                    llm_kwargs.pop("enable_chunked_prefill", None)
+                    continue
                 if ("prefix" in msg or "mamba" in msg or "cache" in msg) and llm_kwargs.get("enable_prefix_caching"):
                     llm_kwargs["enable_prefix_caching"] = False
                     continue
-                if attempt == 2:
+                if (
+                    ("out of memory" in msg or "kv cache" in msg or "cache blocks" in msg or "free memory" in msg)
+                    and int(llm_kwargs.get("max_num_seqs", 16)) > 16
+                ):
+                    llm_kwargs["max_num_seqs"] = max(16, int(llm_kwargs["max_num_seqs"]) // 2)
+                    llm_kwargs["gpu_memory_utilization"] = min(0.85, float(llm_kwargs["gpu_memory_utilization"]))
+                    continue
+                if attempt == 5:
                     raise
                 raise
         self.sampling_params = SamplingParams(
             temperature=temperature,
             top_p=top_p,
             repetition_penalty=repetition_penalty,
+            max_tokens=max_tokens,
+            stop=["\n", "<|im_end|>"],
+        )
+        self.retry_sampling_params = SamplingParams(
+            temperature=min(0.45, max(0.32, temperature + 0.12)),
+            top_p=0.90,
+            repetition_penalty=1.08,
             max_tokens=max_tokens,
             stop=["\n", "<|im_end|>"],
         )
@@ -1207,15 +1225,21 @@ class VLLMTeacherBackend(BaseTeacherBackend):
         *,
         few_shot_messages: list[dict[str, str]] | None = None,
         mode_instructions: dict[str, str] | None = None,
+        retry_hint: str | None = None,
     ) -> list[str]:
+        if not items:
+            return []
         prompts: list[str] = []
         base_msgs = [{"role": "system", "content": system_prompt}, *(few_shot_messages or [])]
         for item in items:
+            user_content = build_teacher_user_prompt(item, mode_instructions=mode_instructions)
+            if retry_hint:
+                user_content = f"{user_content}\n{retry_hint}"
             messages = [
                 *base_msgs,
                 {
                     "role": "user",
-                    "content": build_teacher_user_prompt(item, mode_instructions=mode_instructions),
+                    "content": user_content,
                 },
             ]
             # Support Qwen3 thinking-off switch cleanly when available
@@ -1234,8 +1258,15 @@ class VLLMTeacherBackend(BaseTeacherBackend):
                 )
             prompts.append(prompt)
 
-        outputs = self.llm.generate(prompts, self.sampling_params, use_tqdm=False)
-        return [out.outputs[0].text.strip() if out.outputs else "" for out in outputs]
+        # Length-bucket prompts before vLLM dispatch to minimize KV fragmentation, then restore order
+        order = sorted(range(len(prompts)), key=lambda i: len(prompts[i]))
+        sorted_prompts = [prompts[i] for i in order]
+        params = self.retry_sampling_params if retry_hint else self.sampling_params
+        outputs = self.llm.generate(sorted_prompts, params, use_tqdm=False)
+        results = [""] * len(prompts)
+        for orig_idx, out in zip(order, outputs):
+            results[orig_idx] = out.outputs[0].text.strip() if out.outputs else ""
+        return results
 
 
 class TransformersTeacherBackend(BaseTeacherBackend):
@@ -1549,7 +1580,9 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
                 few_shot_messages=few_shot_messages,
                 mode_instructions=mode_instructions,
             )
-            for item, raw_out in zip(batch, raw_outputs):
+            first_pass: list[tuple[dict[str, Any], str, CanonicalRecord | None, list[str]]] = []
+            retry_indices: list[int] = []
+            for idx_in_batch, (item, raw_out) in enumerate(zip(batch, raw_outputs)):
                 rec, reasons = evaluate_teacher_pair(
                     item,
                     raw_out,
@@ -1558,6 +1591,41 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
                     strict_spelling=args.strict_spelling,
                     avoid_sms_words=avoid_sms,
                 )
+                first_pass.append((item, raw_out, rec, reasons))
+                if rec is None and backend_choice == "vllm" and "heldout_leakage" not in reasons:
+                    retry_indices.append(idx_in_batch)
+
+            # Quality booster: 1-shot self-healing retry on the tiny % of QC-rejected lines
+            if retry_indices and hasattr(backend, "translate_batch"):
+                retry_items = [first_pass[i][0] for i in retry_indices]
+                retry_hint = (
+                    "STRICT CORRECTION: Output ONLY one clean natural Roman Hinglish line "
+                    "(Latin/English alphabet ONLY — zero Devanagari, zero SMS shorthand like nhi/bohot/hu/mai, "
+                    "zero explanations or refusals, natural spoken Indian meaning)."
+                )
+                retry_outputs = backend.translate_batch(
+                    retry_items,
+                    system_prompt,
+                    few_shot_messages=few_shot_messages,
+                    mode_instructions=mode_instructions,
+                    retry_hint=retry_hint,  # type: ignore[call-arg]
+                )
+                for idx_in_batch, new_raw in zip(retry_indices, retry_outputs):
+                    item = first_pass[idx_in_batch][0]
+                    new_rec, new_reasons = evaluate_teacher_pair(
+                        item,
+                        new_raw,
+                        teacher_model=args.teacher_model,
+                        heldout_keys=heldout_keys,
+                        strict_spelling=args.strict_spelling,
+                        avoid_sms_words=avoid_sms,
+                    )
+                    if new_rec is not None:
+                        first_pass[idx_in_batch] = (item, new_raw, new_rec, [])
+                    else:
+                        first_pass[idx_in_batch] = (item, new_raw, None, new_reasons)
+
+            for item, raw_out, rec, reasons in first_pass:
                 if rec is not None:
                     acc_fh.write(json.dumps(rec.to_dict(), ensure_ascii=False) + "\n")
                     accepted_count += 1
@@ -1637,13 +1705,22 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
     report_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     if getattr(args, "hf_push_repo", None):
-        hf_url = push_distill_dir_to_hf(
-            out_dir,
-            args.hf_push_repo,
-            private=not getattr(args, "public_hf", False),
-        )
-        summary["hf_pushed_url"] = hf_url
-        report_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        try:
+            hf_url = push_distill_dir_to_hf(
+                out_dir,
+                args.hf_push_repo,
+                private=not getattr(args, "public_hf", False),
+            )
+            summary["hf_pushed_url"] = hf_url
+            report_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception as push_exc:
+            summary["hf_push_warning"] = str(push_exc)
+            report_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            print(
+                f"[distill] WARNING: Final HF upload failed ({push_exc}). "
+                "Make sure your HF token has WRITE permission! All translated rows are 100% SAFE in Google Drive.",
+                file=sys.stderr,
+            )
 
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return summary
