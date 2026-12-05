@@ -669,22 +669,28 @@ def iter_hf_open_dialogue_sources(
         dataset_limit = base_limit * max(1, oversample_factor)
         key = raw_name.strip().lower()
         if key in {"opus_opensubtitles", "opensubtitles"}:
-            # Stream OPUS OpenSubtitles (English movie/TV dialogue, research/non-commercial)
-            # Uses streaming=True so Colab/Kaggle never needs to download gigabytes up front.
+            # Stream OPUS OpenSubtitles via native Parquet repos (datasets >= 4.0 compatible — no loading scripts!).
             ds = None
-            for pair in ("en-hi", "en-fr", "en-es"):
+            for repo_id, cfg_name in (
+                ("sentence-transformers/parallel-sentences-opensubtitles", "en-es"),
+                ("sentence-transformers/parallel-sentences-opensubtitles", "all"),
+                ("Helsinki-NLP/open_subtitles", "en-hi"),
+                ("Helsinki-NLP/open_subtitles", "en-es"),
+            ):
                 try:
-                    ds = load_dataset("Helsinki-NLP/open_subtitles", pair, split="train", streaming=True)
+                    ds = load_dataset(repo_id, cfg_name, split="train", streaming=True)
                     break
                 except Exception:
                     continue
             if ds is None:
-                ds = load_dataset("open_subtitles", lang1="en", lang2="hi", split="train", streaming=True)
+                raise RuntimeError("Could not load any OpenSubtitles Parquet/streaming mirror from Hugging Face.")
             prev_sub: list[str] = []
             for idx, row in enumerate(ds):
-                trans = row.get("translation") or {}
-                raw_en = str(trans.get("en") or row.get("text") or "")
+                trans = row.get("translation") if isinstance(row.get("translation"), dict) else {}
+                raw_en = str(row.get("english") or trans.get("en") or row.get("text") or "")
                 text = clean_english_source_line(raw_en)
+                if not text:
+                    continue
                 yield {
                     "source_text": text,
                     "source_origin": "hf:opus_opensubtitles",
@@ -693,20 +699,30 @@ def iter_hf_open_dialogue_sources(
                     "group_id": f"opensub_{idx // 40}",
                     "context_before": prev_sub[-2:],
                 }
-                if text:
-                    prev_sub.append(text)
-                    if len(prev_sub) > 4:
-                        prev_sub = prev_sub[-2:]
+                prev_sub.append(text)
+                if len(prev_sub) > 4:
+                    prev_sub = prev_sub[-2:]
                 count += 1
                 if count >= dataset_limit:
                     break
         elif key == "daily_dialog":
-            ds = load_dataset("daily_dialog", split="train", trust_remote_code=True)
+            # Native Parquet mirror of DailyDialog (zero Python loading scripts, works on datasets >= 4.0).
+            ds = None
+            for repo_id in ("roskoN/dailydialog", "ParlAI/blended_skill_talk"):
+                try:
+                    ds = load_dataset(repo_id, split="train")
+                    break
+                except Exception:
+                    continue
+            if ds is None:
+                ds = load_dataset("daily_dialog", split="train")
             for dlg_idx, row in enumerate(ds):
-                turns = row.get("dialog") or []
+                turns = row.get("utterances") or row.get("dialog") or row.get("free_messages") or []
                 prev: list[str] = []
                 for utt in turns:
                     text = clean_english_source_line(str(utt))
+                    if not text:
+                        continue
                     yield {
                         "source_text": text,
                         "source_origin": "hf:daily_dialog",
@@ -715,34 +731,66 @@ def iter_hf_open_dialogue_sources(
                         "group_id": f"daily_dialog_{dlg_idx}",
                         "context_before": prev[-2:],
                     }
-                    if text:
-                        prev.append(text)
+                    prev.append(text)
                     count += 1
                     if count >= dataset_limit:
                         break
                 if count >= dataset_limit:
                     break
         elif key == "empathetic_dialogues":
-            ds = load_dataset("facebook/empathetic_dialogues", split="train", trust_remote_code=True)
-            prev_by_conv: dict[str, list[str]] = {}
-            for row in ds:
-                conv_id = str(row.get("conv_id") or "ed")
-                raw = str(row.get("utterance") or "").replace("_comma_", ",")
-                text = clean_english_source_line(raw)
-                prev = prev_by_conv.setdefault(conv_id, [])
-                yield {
-                    "source_text": text,
-                    "source_origin": "hf:empathetic_dialogues",
-                    "context_type": ContextType.DIALOGUE.value,
-                    "license": "CC-BY-NC-4.0",
-                    "group_id": f"ed_{conv_id}",
-                    "context_before": prev[-2:],
-                }
-                if text:
+            # Native Parquet mirror of EmpatheticDialogues (multi-turn conversations, works on datasets >= 4.0).
+            ds = None
+            source_kind = "llm"
+            try:
+                ds = load_dataset("Estwld/empathetic_dialogues_llm", split="train")
+            except Exception:
+                source_kind = "legacy"
+                ds = load_dataset("facebook/empathetic_dialogues", split="train")
+            if source_kind == "llm":
+                for row_idx, row in enumerate(ds):
+                    conv_id = str(row.get("conv_id") or f"ed_{row_idx}")
+                    turns = row.get("conversations") or []
+                    prev: list[str] = []
+                    for msg in turns:
+                        raw = msg.get("content") if isinstance(msg, dict) else str(msg)
+                        text = clean_english_source_line(str(raw or "").replace("_comma_", ","))
+                        if not text:
+                            continue
+                        yield {
+                            "source_text": text,
+                            "source_origin": "hf:empathetic_dialogues",
+                            "context_type": ContextType.DIALOGUE.value,
+                            "license": "CC-BY-NC-4.0",
+                            "group_id": f"ed_{conv_id}",
+                            "context_before": prev[-2:],
+                        }
+                        prev.append(text)
+                        count += 1
+                        if count >= dataset_limit:
+                            break
+                    if count >= dataset_limit:
+                        break
+            else:
+                prev_by_conv: dict[str, list[str]] = {}
+                for row in ds:
+                    conv_id = str(row.get("conv_id") or "ed")
+                    raw = str(row.get("utterance") or "").replace("_comma_", ",")
+                    text = clean_english_source_line(raw)
+                    if not text:
+                        continue
+                    prev = prev_by_conv.setdefault(conv_id, [])
+                    yield {
+                        "source_text": text,
+                        "source_origin": "hf:empathetic_dialogues",
+                        "context_type": ContextType.DIALOGUE.value,
+                        "license": "CC-BY-NC-4.0",
+                        "group_id": f"ed_{conv_id}",
+                        "context_before": prev[-2:],
+                    }
                     prev.append(text)
-                count += 1
-                if count >= dataset_limit:
-                    break
+                    count += 1
+                    if count >= dataset_limit:
+                        break
         elif key in {"anime_quotes_hf", "sarthak-2002/anime-quotes"}:
             ds = load_dataset("sarthak-2002/anime-quotes", split="train")
             for idx, row in enumerate(ds):
