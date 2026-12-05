@@ -82,19 +82,32 @@ def probe_runtime() -> dict[str, Any]:
     }
 
 
+def _extract_mode_tag(raw_or_tags: Any, default: str = "standard") -> str:
+    if isinstance(raw_or_tags, str) and raw_or_tags.strip():
+        return raw_or_tags.strip().lower()
+    if isinstance(raw_or_tags, (list, tuple)):
+        for tag in raw_or_tags:
+            s = str(tag or "").strip().lower()
+            if s.startswith("mode:") and len(s) > 5:
+                return s.split(":", 1)[1].strip()
+    return default
+
+
 def format_nllb_context_input(
     source_text: str,
     context_before: list[str] | None = None,
     *,
+    mode: str = "standard",
     drop_context: bool = False,
 ) -> str:
-    """Format NLLB direct input so the model reads scene/sarcasm context when available."""
+    """Format NLLB direct input with adaptive mode tag + optional scene/sarcasm context."""
     src = source_text.strip()
+    mode_tag = (mode or "standard").strip().lower()
     ctx = [c.strip() for c in (context_before or []) if c and c.strip()][-2:]
     if ctx and not drop_context:
         ctx_str = " | ".join(ctx)[-220:]
-        return f"[ctx] {ctx_str} || [src] {src}"
-    return f"[src] {src}"
+        return f"[mode={mode_tag}] [ctx] {ctx_str} || [src] {src}"
+    return f"[mode={mode_tag}] [src] {src}"
 
 
 def load_direct_nllb_pairs(
@@ -140,7 +153,12 @@ def load_direct_nllb_pairs(
     seen_train_pairs: set[tuple[str, str]] = set()
     context_used_count = 0
 
-    def _add_pair(src: str, tgt: str, context_before: list[str] | None = None) -> bool:
+    def _add_pair(
+        src: str,
+        tgt: str,
+        context_before: list[str] | None = None,
+        mode: str = "standard",
+    ) -> bool:
         nonlocal context_used_count
         s = src.strip()
         t = tgt.strip()
@@ -155,14 +173,15 @@ def load_direct_nllb_pairs(
         seen_train_pairs.add(pkey)
         # Deterministic 30% context dropout so standalone sentences stay sharp too
         drop_ctx = (len(train_rows) % max(1, context_dropout_mod)) < context_dropout_threshold
-        formatted_src = format_nllb_context_input(s, context_before, drop_context=drop_ctx)
-        if formatted_src.startswith("[ctx] "):
+        formatted_src = format_nllb_context_input(s, context_before, mode=mode, drop_context=drop_ctx)
+        if " [ctx] " in formatted_src:
             context_used_count += 1
         train_rows.append({"source_text": formatted_src, "target_text": t})
         return True
 
     for r in iter_canonical_jsonl(train_path):
-        _add_pair(r.source_text, r.target_text, r.provenance.context_before)
+        mode_tag = _extract_mode_tag(r.provenance.category_tags, default="standard")
+        _add_pair(r.source_text, r.target_text, r.provenance.context_before, mode=mode_tag)
 
     extra_paths = list(extra_train_paths or [])
     if hf_dataset_repo:
@@ -193,7 +212,8 @@ def load_direct_nllb_pairs(
                     continue
                 prov = raw.get("provenance") or {}
                 ctx_before = prov.get("context_before") or raw.get("context_before") or []
-                _add_pair(src, tgt, list(ctx_before))
+                mode_tag = _extract_mode_tag(raw.get("mode") or prov.get("category_tags"), default="standard")
+                _add_pair(src, tgt, list(ctx_before), mode=mode_tag)
 
     return {
         "train": train_rows,
@@ -236,7 +256,7 @@ def dry_run_nllb_training(
             "validation_rows": len(splits["validation"]),
             "test_rows": len(splits["test"]),
         },
-        "context_mode": "ctx_src_v1",
+        "context_mode": "ctx_mode_src_v1",
         "sample_direct_pair": sample,
         "environment": env,
     }
@@ -386,7 +406,8 @@ def train_nllb_direct(
 
     manifest = {
         "architecture_family": "nllb",
-        "context_mode": "ctx_src_v1",
+        "context_mode": "ctx_mode_src_v1",
+        "supported_modes": ["standard", "mature"],
         "translation_paradigm": "direct_en_to_roman_hinglish_end_to_end",
         "forbid_intermediate_hindi_step": True,
         "base_model_id": base_model_id,

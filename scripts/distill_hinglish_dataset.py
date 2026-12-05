@@ -32,6 +32,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -339,18 +340,98 @@ def curate_best_source_items(
     return cleaned_out, stats
 
 
+_ASS_TAG_RE = re.compile(r"\{[^}]*\}")
+_ASS_SKIP_STYLES_RE = re.compile(
+    r"(?:sign|karaoke|romaji|kanji|lyric|song|title|staff|credit|note|typeset|\bop\b|\bed\b|opening|ending)",
+    re.IGNORECASE,
+)
+_QUOTE_PREFIX_RE = re.compile(r"^[A-Za-z0-9 .'\-]{1,40}\s*:\s*")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def iter_ass_dialogue_lines(raw_content: str) -> Iterator[str]:
+    """Extract clean spoken dialogue lines from .ass/.ssa anime subtitle files.
+
+    Automatically skips typesetting signs, OP/ED karaoke lyrics, titles, and strips
+    ASS override tags like `{\\an8}`, `{\\pos(x,y)}`, and `\\N` line breaks.
+    """
+    in_events = False
+    style_idx = 3
+    text_idx = 9
+    for raw_line in raw_content.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_events = line.lower() == "[events]"
+            continue
+        if not in_events:
+            continue
+        if line.lower().startswith("format:"):
+            cols = [c.strip().lower() for c in line.split(":", 1)[1].split(",")]
+            if "style" in cols:
+                style_idx = cols.index("style")
+            if "text" in cols:
+                text_idx = cols.index("text")
+            continue
+        if not line.lower().startswith("dialogue:"):
+            continue
+        payload = line.split(":", 1)[1].lstrip()
+        parts = payload.split(",", text_idx)
+        if len(parts) <= text_idx:
+            continue
+        style = parts[style_idx].strip() if style_idx < len(parts) else ""
+        if style and _ASS_SKIP_STYLES_RE.search(style):
+            continue
+        raw_text = parts[text_idx]
+        # Skip drawing commands (\p1)
+        if "\\p1" in raw_text or "\\p2" in raw_text:
+            continue
+        cleaned = _ASS_TAG_RE.sub("", raw_text)
+        cleaned = cleaned.replace("\\N", " ").replace("\\n", " ").replace("\\h", " ")
+        cleaned = clean_english_source_line(cleaned)
+        if cleaned:
+            yield cleaned
+
+
+def normalize_comic_allcaps(text: str) -> str:
+    """Repair ALL-CAPS webtoon/comic speech bubbles into natural sentence casing."""
+    words = _WORD_RE.findall(text)
+    if len(words) >= 3 and text.isupper():
+        lowered = text.lower()
+        # Capitalize first character and standalone pronoun 'i' / contractions
+        lowered = lowered[0].upper() + lowered[1:] if lowered else lowered
+        lowered = re.sub(r"\bi(?=(?:'[a-z]+|\b))", "I", lowered)
+        lowered = re.sub(r"([.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), lowered)
+        return lowered
+    return text
+
+
+def split_anime_quote_sentences(raw_quote: str) -> list[str]:
+    """Strip 'Character Name : ' prefix and split long anime monologues into dialogue lines."""
+    text = clean_english_source_line(raw_quote)
+    text = _QUOTE_PREFIX_RE.sub("", text).strip().strip('"').strip("'").strip()
+    if not text:
+        return []
+    if len(_WORD_RE.findall(text)) <= 35:
+        return [text]
+    return [s.strip() for s in _SENTENCE_SPLIT_RE.split(text) if s.strip()]
+
+
 def iter_local_source_items(
     srt_dirs: list[Path],
     txt_files: list[Path],
     jsonl_files: list[Path],
+    csv_files: list[Path] | None = None,
+    default_mode: str = "standard",
 ) -> Iterator[dict[str, Any]]:
-    """Stream English source items from local .srt/.vtt folders, .txt, and .jsonl files."""
+    """Stream English source items from local .srt/.vtt/.ass/.ssa folders, .txt, .csv, and .jsonl files."""
     for folder in srt_dirs:
         if not folder.exists():
             continue
         files = sorted(
             p for p in folder.rglob("*")
-            if p.is_file() and p.suffix.lower() in {".srt", ".vtt"}
+            if p.is_file() and p.suffix.lower() in {".srt", ".vtt", ".ass", ".ssa"}
         )
         for sub_file in files:
             group_id = sub_file.stem
@@ -359,8 +440,12 @@ def iter_local_source_items(
                 raw_content = sub_file.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            for cue in iter_subtitle_cues(raw_content):
-                text = clean_english_source_line(cue.raw_text)
+            ext = sub_file.suffix.lower()
+            if ext in {".ass", ".ssa"}:
+                line_iter: Iterable[str] = iter_ass_dialogue_lines(raw_content)
+            else:
+                line_iter = (clean_english_source_line(cue.raw_text) for cue in iter_subtitle_cues(raw_content))
+            for text in line_iter:
                 yield {
                     "source_text": text,
                     "source_origin": f"local_subtitle:{sub_file.name}",
@@ -368,6 +453,7 @@ def iter_local_source_items(
                     "license": "private_local_non_redistributable",
                     "group_id": group_id,
                     "context_before": prev_lines[-2:],
+                    "mode": default_mode,
                 }
                 if text:
                     prev_lines.append(text)
@@ -375,17 +461,58 @@ def iter_local_source_items(
     for txt_path in txt_files:
         if not txt_path.exists():
             continue
+        prev_txt: list[str] = []
         with txt_path.open("r", encoding="utf-8", errors="replace") as fh:
             for idx, line in enumerate(fh, start=1):
-                text = clean_english_source_line(line)
+                # Strip leading '>' markers used in jef1056/anime-subtitles
+                raw_line = line.lstrip("> ").strip() if line.lstrip().startswith(">") else line
+                text = clean_english_source_line(raw_line)
                 yield {
                     "source_text": text,
                     "source_origin": f"local_txt:{txt_path.name}",
                     "context_type": ContextType.DIALOGUE.value,
                     "license": "user_supplied_local",
                     "group_id": f"{txt_path.stem}_{idx // 20}",
-                    "context_before": [],
+                    "context_before": prev_txt[-2:],
+                    "mode": default_mode,
                 }
+                if text:
+                    prev_txt.append(text)
+                    if len(prev_txt) > 4:
+                        prev_txt = prev_txt[-2:]
+
+    for csv_path in (csv_files or []):
+        if not csv_path.exists():
+            continue
+        with csv_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for idx, row in enumerate(reader, start=1):
+                lower_map = {str(k).strip().lower(): v for k, v in row.items() if k is not None}
+                raw = (
+                    lower_map.get("quote")
+                    or lower_map.get("text")
+                    or lower_map.get("dialogue")
+                    or lower_map.get("line")
+                    or lower_map.get("caption")
+                    or lower_map.get("sentence")
+                    or lower_map.get("en")
+                    or ""
+                )
+                if not raw:
+                    continue
+                is_comic = "webtoon" in csv_path.name.lower() or "comic" in csv_path.name.lower()
+                raw_str = normalize_comic_allcaps(str(raw)) if is_comic else str(raw)
+                pieces = split_anime_quote_sentences(raw_str) if "quote" in lower_map else [clean_english_source_line(raw_str)]
+                for text in pieces:
+                    yield {
+                        "source_text": text,
+                        "source_origin": f"local_csv:{csv_path.name}",
+                        "context_type": ContextType.DIALOGUE.value,
+                        "license": "user_supplied_local",
+                        "group_id": f"{csv_path.stem}_{idx // 20}",
+                        "context_before": [],
+                        "mode": str(lower_map.get("mode") or default_mode).strip().lower() or default_mode,
+                    }
 
     for jpath in jsonl_files:
         if not jpath.exists():
@@ -408,6 +535,7 @@ def iter_local_source_items(
                     "license": str(row.get("license") or "user_supplied_local"),
                     "group_id": str(row.get("group_id") or f"{jpath.stem}_{idx // 20}"),
                     "context_before": list(row.get("context_before") or [])[-2:],
+                    "mode": str(row.get("mode") or default_mode).strip().lower() or default_mode,
                 }
 
 
@@ -516,6 +644,60 @@ def iter_hf_open_dialogue_sources(
                 if text:
                     prev.append(text)
                 count += 1
+                if count >= dataset_limit:
+                    break
+        elif key in {"anime_quotes_hf", "sarthak-2002/anime-quotes"}:
+            ds = load_dataset("sarthak-2002/anime-quotes", split="train")
+            for idx, row in enumerate(ds):
+                raw_q = str(row.get("Quote") or row.get("quote") or "")
+                for sent in split_anime_quote_sentences(raw_q):
+                    yield {
+                        "source_text": sent,
+                        "source_origin": "hf:sarthak-2002/anime-quotes",
+                        "context_type": ContextType.DIALOGUE.value,
+                        "license": "see_upstream_hf_card",
+                        "group_id": f"anime_quote_{idx}",
+                        "context_before": [],
+                        "mode": "standard",
+                    }
+                    count += 1
+                    if count >= dataset_limit:
+                        break
+                if count >= dataset_limit:
+                    break
+        elif key in {"profanity_bench", "bibbyresearch/profanitybench"}:
+            # MIT-licensed multilingual profanity/slang benchmark: strictly excludes hate_speech==True
+            # and extracts English conversational examples tagged mode='mature'.
+            ds = load_dataset("BibbyResearch/ProfanityBench", split="train", streaming=True)
+            for idx, row in enumerate(ds):
+                if row.get("hate_speech") is True:
+                    continue
+                lang = str(row.get("language") or row.get("lang") or "").lower()
+                if lang and not (lang.startswith("en") or "english" in lang):
+                    continue
+                examples = row.get("example_sentences") or row.get("examples") or row.get("example") or []
+                if isinstance(examples, str):
+                    examples = [examples]
+                for ex in examples:
+                    if isinstance(ex, dict):
+                        ex_str = str(ex.get("text") or ex.get("sentence") or ex.get("en") or "")
+                    else:
+                        ex_str = str(ex or "")
+                    text = clean_english_source_line(ex_str)
+                    if not text:
+                        continue
+                    yield {
+                        "source_text": text,
+                        "source_origin": "hf:BibbyResearch/ProfanityBench",
+                        "context_type": ContextType.DIALOGUE.value,
+                        "license": "MIT",
+                        "group_id": f"profanity_bench_{idx}",
+                        "context_before": [],
+                        "mode": "mature",
+                    }
+                    count += 1
+                    if count >= dataset_limit:
+                        break
                 if count >= dataset_limit:
                     break
         elif key == "tatoeba":
@@ -689,6 +871,7 @@ def evaluate_teacher_pair(
             context_before=list(item.get("context_before") or [])[-2:],
             category_tags=[
                 "direct_en_to_hi_latn",
+                f"mode:{item.get('mode', 'standard')}",
                 f"teacher:{teacher_model}",
                 f"origin:{item.get('source_origin', 'unknown')}",
             ],
@@ -923,6 +1106,8 @@ def cmd_prepare_sources(args: argparse.Namespace) -> dict[str, Any]:
             srt_dirs=[Path(p) for p in (args.input_srt_dir or [])],
             txt_files=[Path(p) for p in (args.input_txt or [])],
             jsonl_files=[Path(p) for p in (args.input_jsonl or [])],
+            csv_files=[Path(p) for p in (getattr(args, "input_csv", None) or [])],
+            default_mode=str(getattr(args, "mode_tag", "standard") or "standard").strip().lower(),
         )
     )
     if args.hf_dataset:
@@ -968,6 +1153,7 @@ def cmd_prepare_sources(args: argparse.Namespace) -> dict[str, Any]:
                 "license": item["license"],
                 "group_id": item["group_id"],
                 "context_before": ctx_before,
+                "mode": str(item.get("mode") or getattr(args, "mode_tag", "standard") or "standard").strip().lower(),
                 "complexity": meta["complexity"],
                 "genre": meta["genre"],
                 "_meta": meta,
@@ -1291,9 +1477,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     p_prep = sub.add_parser("prepare-sources", help="Collect & deduplicate clean English dialogue lines.")
     p_prep.add_argument("--hf-dataset", action="append", default=[], help="Open-license HF dataset (daily_dialog, empathetic_dialogues, tatoeba, or repo id).")
-    p_prep.add_argument("--input-srt-dir", action="append", default=[], help="Local folder with .srt/.vtt subtitle files (kept private, never committed).")
-    p_prep.add_argument("--input-txt", action="append", default=[], help="Local plain-text file (1 English line per row).")
-    p_prep.add_argument("--input-jsonl", action="append", default=[], help="Local JSONL file with source_text/text/en field.")
+    p_prep.add_argument("--input-srt-dir", action="append", default=[], help="Local folder with .srt/.vtt/.ass/.ssa subtitle files (kept private, never committed).")
+    p_prep.add_argument("--input-txt", action="append", default=[], help="Local plain-text file (1 English line per row; auto-strips '>' prefixes).")
+    p_prep.add_argument("--input-csv", action="append", default=[], help="Local CSV file (reads quote/text/dialogue/line/caption/en columns; repairs ALL-CAPS comic bubbles).")
+    p_prep.add_argument("--input-jsonl", action="append", default=[], help="Local JSONL file with source_text/text/en, optional context_before, and optional mode field.")
+    p_prep.add_argument("--mode-tag", default="standard", help="Default adaptive mode tag for imported rows (e.g. standard or mature).")
     p_prep.add_argument("--max-per-dataset", type=int, default=15000)
     p_prep.add_argument("--max-total", type=int, default=50000)
     p_prep.add_argument("--min-words", type=int, default=2)

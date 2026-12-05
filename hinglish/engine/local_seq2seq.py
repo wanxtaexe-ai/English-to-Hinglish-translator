@@ -97,19 +97,29 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
             except (OSError, json.JSONDecodeError):
                 pass
 
-    def _format_nllb_input(self, source_text: str, context_packet: CompressedContextPacket) -> str:
+    def _format_nllb_input(
+        self,
+        source_text: str,
+        context_packet: CompressedContextPacket,
+        style: StyleConfig | None = None,
+        mode_override: str | None = None,
+    ) -> str:
         src = source_text.strip()
-        if self._context_mode != "ctx_src_v1":
+        if self._context_mode not in {"ctx_src_v1", "ctx_mode_src_v1"}:
             return src
         prev_lines: list[str] = []
         for turn in (context_packet.immediate_turns or [])[-2:]:
             txt = str(turn.get("source_text") or "").strip()
             if txt:
                 prev_lines.append(txt)
-        if prev_lines:
-            ctx_str = " | ".join(prev_lines)[-220:]
-            return f"[ctx] {ctx_str} || [src] {src}"
-        return f"[src] {src}"
+        body = f"[ctx] {' | '.join(prev_lines)[-220:]} || [src] {src}" if prev_lines else f"[src] {src}"
+        if self._context_mode == "ctx_mode_src_v1":
+            resolved_mode = (mode_override or "").strip().lower()
+            if not resolved_mode:
+                slang_val = style.slang.value if style is not None else "balanced"
+                resolved_mode = "mature" if slang_val in {"high", "heavy", "unfiltered", "mature"} else "standard"
+            return f"[mode={resolved_mode}] {body}"
+        return body
 
     @property
     def is_loaded(self) -> bool:
@@ -217,7 +227,7 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
 
         is_nllb = self._architecture_family == "nllb"
         prompt = (
-            self._format_nllb_input(source_text, context_packet)
+            self._format_nllb_input(source_text, context_packet, style=style)
             if is_nllb
             else format_direct_seq2seq_input(
                 source_text,

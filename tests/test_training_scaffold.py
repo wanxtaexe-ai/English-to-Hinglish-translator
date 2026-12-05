@@ -338,7 +338,7 @@ class TestTrainingScaffold(unittest.TestCase):
             self.assertEqual(rep["splits"]["test_rows"], 982)
             self.assertFalse(rep["environment"]["can_train_here"])
 
-            # Verify NLLB manifest detection & context-aware formatting in DirectHinglishSeq2SeqBackend
+            # Verify NLLB manifest detection & 2-mode context-aware formatting in DirectHinglishSeq2SeqBackend
             from hinglish.domain.models import CompressedContextPacket
             fake_dir = tmp_path / "nllb_ct2"
             fake_dir.mkdir()
@@ -346,7 +346,7 @@ class TestTrainingScaffold(unittest.TestCase):
                 json.dumps(
                     {
                         "architecture_family": "nllb",
-                        "context_mode": "ctx_src_v1",
+                        "context_mode": "ctx_mode_src_v1",
                         "source_lang_code": "eng_Latn",
                         "decoder_trigger_lang_code": "hin_Deva",
                     }
@@ -356,7 +356,7 @@ class TestTrainingScaffold(unittest.TestCase):
             backend = DirectHinglishSeq2SeqBackend(fake_dir)
             backend._load_manifest()
             self.assertEqual(backend._architecture_family, "nllb")
-            self.assertEqual(backend._context_mode, "ctx_src_v1")
+            self.assertEqual(backend._context_mode, "ctx_mode_src_v1")
             self.assertEqual(backend._source_lang_code, "eng_Latn")
             self.assertEqual(backend._decoder_trigger_lang_code, "hin_Deva")
             ctx_pkt = CompressedContextPacket(
@@ -364,8 +364,87 @@ class TestTrainingScaffold(unittest.TestCase):
                 scope_id="s1",
                 immediate_turns=[{"source_text": "Stop cracking these awful jokes!"}],
             )
-            formatted = backend._format_nllb_input("You're killing me!", ctx_pkt)
-            self.assertEqual(formatted, "[ctx] Stop cracking these awful jokes! || [src] You're killing me!")
+            self.assertEqual(
+                backend._format_nllb_input("You're killing me!", ctx_pkt),
+                "[mode=standard] [ctx] Stop cracking these awful jokes! || [src] You're killing me!",
+            )
+            self.assertEqual(
+                backend._format_nllb_input("You're killing me!", ctx_pkt, mode_override="mature"),
+                "[mode=mature] [ctx] Stop cracking these awful jokes! || [src] You're killing me!",
+            )
+
+    def test_ass_anime_parser_csv_webtoon_normalizer_and_custom_mode_jsonl(self) -> None:
+        import json
+        from scripts.distill_hinglish_dataset import (
+            build_arg_parser,
+            cmd_prepare_sources,
+            iter_ass_dialogue_lines,
+            normalize_comic_allcaps,
+            split_anime_quote_sentences,
+        )
+
+        ass_sample = (
+            "[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,OP_Karaoke,,0,0,0,,La la la opening song!\n"
+            "Dialogue: 0,0:00:04.00,0:00:06.00,Signs,,0,0,0,,{\\pos(100,200)}TOKYO ACADEMY\n"
+            "Dialogue: 0,0:00:07.00,0:00:09.00,Default,Eren,0,0,0,,{\\an8}Don't give up\\Njust yet!\n"
+        )
+        self.assertEqual(list(iter_ass_dialogue_lines(ass_sample)), ["Don't give up just yet!"])
+        self.assertEqual(
+            normalize_comic_allcaps("I CAN'T BELIEVE YOU ACTUALLY DID THAT!"),
+            "I can't believe you actually did that!",
+        )
+        self.assertEqual(
+            split_anime_quote_sentences('Vash the Stampede : "Love and peace always win in the end."'),
+            ["Love and peace always win in the end."],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            ass_dir = tmp_path / "anime_subs"
+            ass_dir.mkdir()
+            (ass_dir / "ep01.ass").write_text(ass_sample, encoding="utf-8")
+
+            webtoon_csv = tmp_path / "webtoons_sample.csv"
+            webtoon_csv.write_text(
+                'text\n"ARE YOU SERIOUSLY RUNNING AWAY RIGHT NOW?"\n',
+                encoding="utf-8",
+            )
+            custom_jsonl = tmp_path / "custom_mode.jsonl"
+            custom_jsonl.write_text(
+                json.dumps(
+                    {
+                        "source_text": "What the hell do you think you're doing?",
+                        "context_before": ["Back off right now!"],
+                        "mode": "mature",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            out_pool = tmp_path / "pool.jsonl"
+            parser = build_arg_parser()
+            args = parser.parse_args(
+                [
+                    "prepare-sources",
+                    "--input-srt-dir",
+                    str(ass_dir),
+                    "--input-csv",
+                    str(webtoon_csv),
+                    "--input-jsonl",
+                    str(custom_jsonl),
+                    "--output",
+                    str(out_pool),
+                ]
+            )
+            summary = cmd_prepare_sources(args)
+            self.assertEqual(summary["kept_source_lines"], 3)
+            rows = [json.loads(ln) for ln in out_pool.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            modes = {r["source_text"]: r["mode"] for r in rows}
+            self.assertEqual(modes["Don't give up just yet!"], "standard")
+            self.assertEqual(modes["Are you seriously running away right now?"], "standard")
+            self.assertEqual(modes["What the hell do you think you're doing?"], "mature")
 
 
 if __name__ == "__main__":
