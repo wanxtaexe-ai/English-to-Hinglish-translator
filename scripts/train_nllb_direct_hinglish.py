@@ -82,6 +82,21 @@ def probe_runtime() -> dict[str, Any]:
     }
 
 
+def format_nllb_context_input(
+    source_text: str,
+    context_before: list[str] | None = None,
+    *,
+    drop_context: bool = False,
+) -> str:
+    """Format NLLB direct input so the model reads scene/sarcasm context when available."""
+    src = source_text.strip()
+    ctx = [c.strip() for c in (context_before or []) if c and c.strip()][-2:]
+    if ctx and not drop_context:
+        ctx_str = " | ".join(ctx)[-220:]
+        return f"[ctx] {ctx_str} || [src] {src}"
+    return f"[src] {src}"
+
+
 def load_direct_nllb_pairs(
     train_path: Path,
     val_path: Path,
@@ -90,26 +105,43 @@ def load_direct_nllb_pairs(
     extra_train_paths: list[Path] | None = None,
     hf_dataset_repo: str | None = None,
     hf_dataset_file: str = "distilled_train.jsonl",
+    context_dropout_mod: int = 10,
+    context_dropout_threshold: int = 3,
 ) -> dict[str, list[dict[str, str]]]:
-    """Load protected splits + optional extra JSONL/HF distilled pairs with zero leakage."""
+    """Load protected splits + optional extra JSONL/HF distilled pairs with zero leakage.
+
+    Uses `[ctx] <prev 1-2 lines> || [src] <current line>` on ~70% of context-bearing rows
+    and `[src] <current line>` on standalone rows + 30% context-dropout rows so one NLLB-600M
+    model excels at BOTH context-aware movie/anime subtitles AND single standalone lines.
+    """
     val_rows = [
-        {"source_text": r.source_text.strip(), "target_text": r.target_text.strip()}
+        {
+            "source_text": format_nllb_context_input(r.source_text, r.provenance.context_before),
+            "target_text": r.target_text.strip(),
+            "raw_source_text": r.source_text.strip(),
+        }
         for r in iter_canonical_jsonl(val_path)
     ]
     test_rows = [
-        {"source_text": r.source_text.strip(), "target_text": r.target_text.strip()}
+        {
+            "source_text": format_nllb_context_input(r.source_text, r.provenance.context_before),
+            "target_text": r.target_text.strip(),
+            "raw_source_text": r.source_text.strip(),
+        }
         for r in iter_canonical_jsonl(test_path)
     ]
     heldout_keys = {
-        canonical_key_text(r["source_text"])
+        canonical_key_text(r["raw_source_text"])
         for r in (*val_rows, *test_rows)
-        if r["source_text"]
+        if r["raw_source_text"]
     }
 
     train_rows: list[dict[str, str]] = []
     seen_train_pairs: set[tuple[str, str]] = set()
+    context_used_count = 0
 
-    def _add_pair(src: str, tgt: str) -> bool:
+    def _add_pair(src: str, tgt: str, context_before: list[str] | None = None) -> bool:
+        nonlocal context_used_count
         s = src.strip()
         t = tgt.strip()
         if not s or not t:
@@ -121,11 +153,16 @@ def load_direct_nllb_pairs(
         if pkey in seen_train_pairs:
             return False
         seen_train_pairs.add(pkey)
-        train_rows.append({"source_text": s, "target_text": t})
+        # Deterministic 30% context dropout so standalone sentences stay sharp too
+        drop_ctx = (len(train_rows) % max(1, context_dropout_mod)) < context_dropout_threshold
+        formatted_src = format_nllb_context_input(s, context_before, drop_context=drop_ctx)
+        if formatted_src.startswith("[ctx] "):
+            context_used_count += 1
+        train_rows.append({"source_text": formatted_src, "target_text": t})
         return True
 
     for r in iter_canonical_jsonl(train_path):
-        _add_pair(r.source_text, r.target_text)
+        _add_pair(r.source_text, r.target_text, r.provenance.context_before)
 
     extra_paths = list(extra_train_paths or [])
     if hf_dataset_repo:
@@ -154,12 +191,15 @@ def load_direct_nllb_pairs(
                 tgt = str(raw.get("target_text") or "")
                 if script_purity_rate([tgt]) < 1.0:
                     continue
-                _add_pair(src, tgt)
+                prov = raw.get("provenance") or {}
+                ctx_before = prov.get("context_before") or raw.get("context_before") or []
+                _add_pair(src, tgt, list(ctx_before))
 
     return {
         "train": train_rows,
         "validation": val_rows,
         "test": test_rows,
+        "context_conditioned_train_rows": context_used_count,
     }
 
 
@@ -192,9 +232,11 @@ def dry_run_nllb_training(
         "decoder_trigger_lang_code": cfg["decoder_trigger_lang_code"],
         "splits": {
             "train_rows": len(splits["train"]),
+            "context_conditioned_train_rows": splits["context_conditioned_train_rows"],
             "validation_rows": len(splits["validation"]),
             "test_rows": len(splits["test"]),
         },
+        "context_mode": "ctx_src_v1",
         "sample_direct_pair": sample,
         "environment": env,
     }
@@ -266,7 +308,9 @@ def train_nllb_direct(
         return model_inputs
 
     train_ds = Dataset.from_list(splits["train"]).map(preprocess, batched=True, remove_columns=["source_text", "target_text"])
-    val_ds = Dataset.from_list(splits["validation"]).map(preprocess, batched=True, remove_columns=["source_text", "target_text"])
+    val_ds = Dataset.from_list(
+        [{"source_text": r["source_text"], "target_text": r["target_text"]} for r in splits["validation"]]
+    ).map(preprocess, batched=True, remove_columns=["source_text", "target_text"])
 
     output_dir.mkdir(parents=True, exist_ok=True)
     hf_dir = output_dir / "hf_checkpoint"
@@ -342,6 +386,7 @@ def train_nllb_direct(
 
     manifest = {
         "architecture_family": "nllb",
+        "context_mode": "ctx_src_v1",
         "translation_paradigm": "direct_en_to_roman_hinglish_end_to_end",
         "forbid_intermediate_hindi_step": True,
         "base_model_id": base_model_id,

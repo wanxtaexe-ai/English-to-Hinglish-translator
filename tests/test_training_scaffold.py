@@ -213,8 +213,43 @@ class TestTrainingScaffold(unittest.TestCase):
             self.assertEqual(prep_summary["kept_source_lines"], 5)
             self.assertGreaterEqual(prep_summary["skipped_breakdown"].get("heldout_leakage_blocked", 0), 1)
             self.assertGreaterEqual(prep_summary["skipped_breakdown"].get("sfx_only", 0), 1)
-            self.assertGreaterEqual(prep_summary["skipped_breakdown"].get("subtitle_credit", 0), 1)
+            self.assertGreaterEqual(prep_summary["skipped_breakdown"].get("subtitle_credit_or_noise", 0), 1)
             self.assertGreaterEqual(prep_summary["skipped_breakdown"].get("duplicate_source", 0), 1)
+
+            # Verify --smart-curate auto-filtering (OCR glitches, opener cap, sarcasm/complexity scoring)
+            curate_txt = tmp_path / "curate_raw.txt"
+            curate_txt.write_text(
+                "l'm going to fix this OCR glitch right now.\n"
+                "THIS IS A SCREAMING ALL CAPS BANNER TITLE CARD\n"
+                "I don't know why you keep saying that.\n"
+                "I don't know where they hid the secret weapon.\n"
+                "Oh great, another brilliant plan that will probably blow up in our faces unless we figure out an escape!\n"
+                "Drop the weapon right now or I'll shoot!\n"
+                "I am really sorry I hurt your feelings yesterday.\n",
+                encoding="utf-8",
+            )
+            curate_out = tmp_path / "curated_pool.jsonl"
+            curate_args = parser.parse_args(
+                [
+                    "prepare-sources",
+                    "--input-txt",
+                    str(curate_txt),
+                    "--smart-curate",
+                    "--max-opener-freq",
+                    "1",
+                    "--max-total",
+                    "10",
+                    "--output",
+                    str(curate_out),
+                ]
+            )
+            curate_summary = cmd_prepare_sources(curate_args)
+            self.assertTrue(curate_summary["smart_curate"])
+            self.assertEqual(curate_summary["skipped_breakdown"].get("ocr_glitch", 0), 1)
+            self.assertEqual(curate_summary["skipped_breakdown"].get("all_caps_banner", 0), 1)
+            self.assertEqual(curate_summary["curation_stats"]["opener_capped"], 1)
+            self.assertIn("sarcasm_banter", curate_summary["curation_stats"]["genre_counts"])
+            self.assertIn("complex", curate_summary["curation_stats"]["complexity_counts"])
 
             distill_dir = tmp_path / "distill_out"
             gen_args = parser.parse_args(
@@ -303,13 +338,15 @@ class TestTrainingScaffold(unittest.TestCase):
             self.assertEqual(rep["splits"]["test_rows"], 982)
             self.assertFalse(rep["environment"]["can_train_here"])
 
-            # Verify NLLB manifest detection in DirectHinglishSeq2SeqBackend
+            # Verify NLLB manifest detection & context-aware formatting in DirectHinglishSeq2SeqBackend
+            from hinglish.domain.models import CompressedContextPacket
             fake_dir = tmp_path / "nllb_ct2"
             fake_dir.mkdir()
             (fake_dir / "direct_model_manifest.json").write_text(
                 json.dumps(
                     {
                         "architecture_family": "nllb",
+                        "context_mode": "ctx_src_v1",
                         "source_lang_code": "eng_Latn",
                         "decoder_trigger_lang_code": "hin_Deva",
                     }
@@ -319,8 +356,16 @@ class TestTrainingScaffold(unittest.TestCase):
             backend = DirectHinglishSeq2SeqBackend(fake_dir)
             backend._load_manifest()
             self.assertEqual(backend._architecture_family, "nllb")
+            self.assertEqual(backend._context_mode, "ctx_src_v1")
             self.assertEqual(backend._source_lang_code, "eng_Latn")
             self.assertEqual(backend._decoder_trigger_lang_code, "hin_Deva")
+            ctx_pkt = CompressedContextPacket(
+                active_node_id="ep1",
+                scope_id="s1",
+                immediate_turns=[{"source_text": "Stop cracking these awful jokes!"}],
+            )
+            formatted = backend._format_nllb_input("You're killing me!", ctx_pkt)
+            self.assertEqual(formatted, "[ctx] Stop cracking these awful jokes! || [src] You're killing me!")
 
 
 if __name__ == "__main__":

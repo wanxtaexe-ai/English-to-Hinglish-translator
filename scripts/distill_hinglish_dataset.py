@@ -74,6 +74,37 @@ _THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
 _WHITESPACE_RE = re.compile(r"\s+")
 _WORD_RE = re.compile(r"[A-Za-z0-9']+")
 _DEVANAGARI_OR_INDIC_RE = re.compile(r"[\u0900-\u0D7F]")
+_OCR_GLITCH_RE = re.compile(r"\b(?:l'm|l'll|l've|l'd|0kay|1'm|rn't|w0n't)\b")
+_SUBTITLE_NOISE_RE = re.compile(r"(?:-->|♪|♫|\|\||^\s*#\d+|\b(?:subtitles?\s+by|synced\s+(?:and\s+corrected\s+)?by|opensubtitles|addic7ed|yify|subscene|resync\s+by|encoded\s+by)\b)", re.IGNORECASE)
+_COMPLEX_CLAUSE_RE = re.compile(
+    r"\b(?:although|though|even though|even if|unless|whenever|whereas|despite|instead of|supposed to|as long as|otherwise|meanwhile|regardless|nevertheless|provided that|assuming)\b",
+    re.IGNORECASE,
+)
+_SARCASM_IDIOM_RE = re.compile(
+    r"\b(?:oh great|yeah right|as if|seriously\??|no kidding|big deal|what a joke|give me a break|cut it out|knock yourself out|piece of cake|my bad|you're kidding|no way|are you kidding|good luck with that|sure thing|tell me about it|thanks a lot|way to go|fair enough|in your dreams|over my dead body|shut up|get lost|screw (?:it|you|this)|what the (?:hell|heck)|damn it|bullshit|freak out|mess up|figure out|back off|show off|calm down|hang on)\b",
+    re.IGNORECASE,
+)
+_ACTION_DRAMA_RE = re.compile(
+    r"\b(?:kill|die|dead|fight|weapon|gun|sword|blood|attack|escape|trap|enemy|destroy|save|protect|revenge|betray|mission|secret|police|prison|arrest|shoot|run away|stop right there|don't move|watch out|hurry up|too late)\b",
+    re.IGNORECASE,
+)
+_EMOTION_REL_RE = re.compile(
+    r"\b(?:love|miss you|sorry|forgive|promise|heart|cry|tears|lonely|afraid|scared|proud|happy|hurt|trust|marry|date|girlfriend|boyfriend|crush|feelings|care about|thank you|appreciate|grateful|worried|break up)\b",
+    re.IGNORECASE,
+)
+_FORMAL_EXPOSITION_RE = re.compile(
+    r"\b(?:therefore|however|consequently|according to|evidence|investigation|government|department|organization|committee|agreement|responsibility|consequence|situation|opportunity|experiment|technology|strategy|ancient|prophecy|kingdom|council)\b",
+    re.IGNORECASE,
+)
+_COMMON_STOPWORDS = frozenset(
+    {
+        "the", "a", "an", "to", "of", "in", "on", "at", "for", "with", "and", "or", "but",
+        "is", "are", "was", "were", "be", "been", "am", "i", "you", "he", "she", "it", "we",
+        "they", "me", "him", "her", "us", "them", "my", "your", "his", "our", "their", "this",
+        "that", "these", "those", "not", "no", "yes", "do", "does", "did", "have", "has", "had",
+        "will", "would", "can", "could", "just", "so", "if", "what", "why", "how", "when", "where",
+    }
+)
 
 # Refusal / meta-chatter signatures from instruction-tuned LLMs
 _REFUSAL_OR_META_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -120,7 +151,7 @@ def is_usable_english_source(
     min_words: int = 2,
     max_words: int = 45,
 ) -> tuple[bool, str | None]:
-    """Check whether a cleaned English line is suitable for direct distillation."""
+    """Check whether a cleaned English line is high-quality & suitable for direct distillation."""
     if not text:
         return False, "empty"
     if _SFX_ONLY_RE.match(text):
@@ -129,17 +160,183 @@ def is_usable_english_source(
         return False, "non_english_indic"
     if "http://" in text.lower() or "https://" in text.lower() or "www." in text.lower():
         return False, "url_or_credit"
-    if "subtitles by" in text.lower() or "opensubtitles" in text.lower() or "synced by" in text.lower():
-        return False, "subtitle_credit"
+    if _SUBTITLE_NOISE_RE.search(text):
+        return False, "subtitle_credit_or_noise"
+    if _OCR_GLITCH_RE.search(text):
+        return False, "ocr_glitch"
     words = _WORD_RE.findall(text)
     if len(words) < min_words:
         return False, "too_short"
     if len(words) > max_words:
         return False, "too_long"
     alpha_chars = sum(1 for ch in text if ch.isalpha())
-    if alpha_chars < 4:
-        return False, "insufficient_letters"
+    non_space = sum(1 for ch in text if not ch.isspace())
+    if alpha_chars < 4 or (non_space > 0 and (alpha_chars / non_space) < 0.62):
+        return False, "low_alpha_ratio"
+    # Drop screaming ALL-CAPS title cards / credits (>4 words fully uppercase)
+    if len(words) >= 5 and text.isupper():
+        return False, "all_caps_banner"
     return True, None
+
+
+def classify_complexity_and_genre(text: str, context_before: list[str] | None = None) -> dict[str, Any]:
+    """Automatically classify complexity tier, dialogue genre/tone, and richness score."""
+    words = _WORD_RE.findall(text)
+    wlen = len(words)
+    clause_breaks = text.count(",") + text.count(";") + text.count(" — ") + text.count(" - ")
+    has_complex_clause = bool(_COMPLEX_CLAUSE_RE.search(text))
+    if wlen >= 16 or (wlen >= 11 and (has_complex_clause or clause_breaks >= 2)):
+        complexity = "complex"
+    elif wlen >= 7:
+        complexity = "medium"
+    else:
+        complexity = "short"
+
+    has_sarcasm_idiom = bool(_SARCASM_IDIOM_RE.search(text))
+    has_action = bool(_ACTION_DRAMA_RE.search(text))
+    has_emotion = bool(_EMOTION_REL_RE.search(text))
+    has_formal = bool(_FORMAL_EXPOSITION_RE.search(text))
+
+    if has_sarcasm_idiom:
+        genre = "sarcasm_banter"
+    elif has_action:
+        genre = "action_drama"
+    elif has_emotion:
+        genre = "emotion_relationship"
+    elif has_formal or (complexity == "complex" and "?" not in text and "!" not in text):
+        genre = "exposition_formal"
+    else:
+        genre = "everyday_casual"
+
+    # Base richness score (0..10) prior to dynamic vocabulary novelty bonus
+    score = 1.5
+    if complexity == "complex":
+        score += 2.2
+    elif complexity == "medium":
+        score += 1.4
+    else:
+        score += 0.6
+    if has_sarcasm_idiom:
+        score += 2.2
+    if has_action or has_emotion:
+        score += 1.0
+    if has_complex_clause:
+        score += 1.0
+    if "?" in text or "!" in text:
+        score += 0.4
+    if context_before:
+        score += 1.0
+    return {
+        "complexity": complexity,
+        "genre": genre,
+        "base_richness": round(score, 3),
+        "content_words": [w.lower() for w in words if len(w) >= 3 and w.lower() not in _COMMON_STOPWORDS],
+        "opener_key": " ".join(w.lower() for w in words[:3]),
+    }
+
+
+def curate_best_source_items(
+    candidates: list[dict[str, Any]],
+    *,
+    max_total: int,
+    max_opener_freq: int = 200,
+    short_ratio: float = 0.20,
+    medium_ratio: float = 0.50,
+    complex_ratio: float = 0.30,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Select the highest-quality, most diverse rows with complexity & genre balancing.
+
+    Prioritizes:
+      1. Capping repetitive subtitle openers (e.g. 'i don t', 'what are you').
+      2. Maximizing unique English vocabulary via dynamic rare-word novelty bonus.
+      3. Balancing short (20%) / medium (50%) / complex (30%) grammar tiers while
+         preserving genre/sarcasm diversity.
+    """
+    if not candidates:
+        return [], {"complexity_counts": {}, "genre_counts": {}, "unique_content_words": 0, "opener_capped": 0}
+
+    # Pre-count global word frequencies across candidate pool to reward rare/rich words
+    pool_word_freq: Counter[str] = Counter()
+    for item in candidates:
+        for w in item.get("_meta", {}).get("content_words", []):
+            pool_word_freq[w] += 1
+
+    scored: list[tuple[float, int, dict[str, Any]]] = []
+    for idx, item in enumerate(candidates):
+        meta = item["_meta"]
+        cwords = meta["content_words"]
+        rare_hits = sum(1 for w in set(cwords) if pool_word_freq[w] <= 8)
+        novelty_bonus = min(3.0, rare_hits * 0.65)
+        total_score = float(meta["base_richness"]) + novelty_bonus
+        scored.append((total_score, -idx, item))
+
+    # Sort highest quality + richest vocabulary first
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+    target_total = min(max_total, len(scored)) if max_total > 0 else len(scored)
+    quotas = {
+        "short": max(1, int(round(target_total * short_ratio))),
+        "medium": max(1, int(round(target_total * medium_ratio))),
+        "complex": max(1, int(round(target_total * complex_ratio))),
+    }
+    tier_counts: Counter[str] = Counter()
+    opener_counts: Counter[str] = Counter()
+    opener_capped = 0
+    selected: list[dict[str, Any]] = []
+    overflow: list[dict[str, Any]] = []
+
+    for total_score, _, item in scored:
+        if len(selected) >= target_total:
+            break
+        meta = item["_meta"]
+        opener = meta["opener_key"]
+        if max_opener_freq > 0 and opener and opener_counts[opener] >= max_opener_freq:
+            opener_capped += 1
+            continue
+        tier = meta["complexity"]
+        if tier_counts[tier] < quotas[tier]:
+            item["complexity"] = tier
+            item["genre"] = meta["genre"]
+            item["richness_score"] = round(total_score, 3)
+            selected.append(item)
+            tier_counts[tier] += 1
+            if opener:
+                opener_counts[opener] += 1
+        else:
+            item["complexity"] = tier
+            item["genre"] = meta["genre"]
+            item["richness_score"] = round(total_score, 3)
+            overflow.append(item)
+
+    # Graceful fill if any tier had fewer raw candidates than its quota
+    for item in overflow:
+        if len(selected) >= target_total:
+            break
+        opener = item["_meta"]["opener_key"]
+        if max_opener_freq > 0 and opener and opener_counts[opener] >= max_opener_freq:
+            opener_capped += 1
+            continue
+        selected.append(item)
+        tier_counts[item["complexity"]] += 1
+        if opener:
+            opener_counts[opener] += 1
+
+    genre_counts: Counter[str] = Counter()
+    unique_words: set[str] = set()
+    cleaned_out: list[dict[str, Any]] = []
+    for item in selected:
+        meta = item.pop("_meta", {})
+        genre_counts[item.get("genre", "everyday_casual")] += 1
+        unique_words.update(meta.get("content_words", []))
+        cleaned_out.append(item)
+
+    stats = {
+        "complexity_counts": dict(tier_counts),
+        "genre_counts": dict(genre_counts),
+        "unique_content_words": len(unique_words),
+        "opener_capped": opener_capped,
+    }
+    return cleaned_out, stats
 
 
 def iter_local_source_items(
@@ -217,6 +414,7 @@ def iter_local_source_items(
 def iter_hf_open_dialogue_sources(
     dataset_names: list[str],
     max_per_dataset: int = 10000,
+    oversample_factor: int = 1,
 ) -> Iterator[dict[str, Any]]:
     """Stream clean English conversational lines from open-license HF datasets.
 
@@ -240,10 +438,10 @@ def iter_hf_open_dialogue_sources(
         count = 0
         if ":" in spec and spec.rsplit(":", 1)[1].isdigit():
             raw_name, limit_str = spec.rsplit(":", 1)
-            dataset_limit = int(limit_str)
+            dataset_limit = int(limit_str) * max(1, oversample_factor)
         else:
             raw_name = spec
-            dataset_limit = max_per_dataset
+            dataset_limit = max_per_dataset * max(1, oversample_factor)
         key = raw_name.strip().lower()
         if key in {"opus_opensubtitles", "opensubtitles"}:
             # Stream OPUS OpenSubtitles (English movie/TV dialogue, research/non-commercial)
@@ -387,12 +585,16 @@ def build_teacher_system_prompt(style_profile: dict[str, Any]) -> str:
 
 
 def build_teacher_user_prompt(item: dict[str, Any]) -> str:
-    """Format one English line (plus up to 2 short preceding context lines) for direct translation."""
+    """Format one English line with preceding context & tone hint so teacher translates by meaning, not literally."""
+    parts: list[str] = []
     ctx_before = [c for c in (item.get("context_before") or []) if c][-2:]
     if ctx_before:
-        ctx_block = " | ".join(ctx_before)
-        return f"Previous context: {ctx_block}\nTranslate to Roman Hinglish: {item['source_text']}"
-    return f"Translate to Roman Hinglish: {item['source_text']}"
+        parts.append(f"Previous context: {' | '.join(ctx_before)}")
+    genre = str(item.get("genre") or "").strip()
+    if genre:
+        parts.append(f"Scene tone: {genre} (translate idioms/sarcasm by natural meaning, never word-for-word)")
+    parts.append(f"Translate to Roman Hinglish: {item['source_text']}")
+    return "\n".join(parts)
 
 
 def postprocess_teacher_output(raw_output: str) -> str:
@@ -473,7 +675,7 @@ def evaluate_teacher_pair(
         speaker=None,
         addressee=None,
         emotion=None,
-        tone=None,
+        tone=str(item.get("genre")) if item.get("genre") else None,
         license=str(item.get("license") or "synthetic_distilled"),
         quality_status=QualityStatus.CLEANED.value,
         split="train",
@@ -709,7 +911,11 @@ def cmd_prepare_sources(args: argparse.Namespace) -> dict[str, Any]:
     seen_keys: set[str] = set()
     skip_counts: Counter[str] = Counter()
     origin_counts: Counter[str] = Counter()
-    kept_items: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+
+    smart_curate = bool(getattr(args, "smart_curate", False))
+    oversample_factor = max(1, int(getattr(args, "oversample_factor", 3))) if smart_curate else 1
+    scan_cap = (args.max_total * oversample_factor) if args.max_total else 0
 
     sources: list[Iterator[dict[str, Any]]] = []
     sources.append(
@@ -724,12 +930,13 @@ def cmd_prepare_sources(args: argparse.Namespace) -> dict[str, Any]:
             iter_hf_open_dialogue_sources(
                 args.hf_dataset,
                 max_per_dataset=args.max_per_dataset,
+                oversample_factor=oversample_factor,
             )
         )
 
     for stream in sources:
         for item in stream:
-            if args.max_total and len(kept_items) >= args.max_total:
+            if scan_cap and len(candidates) >= scan_cap:
                 break
             text = str(item.get("source_text") or "")
             ok, reason = is_usable_english_source(
@@ -751,6 +958,8 @@ def cmd_prepare_sources(args: argparse.Namespace) -> dict[str, Any]:
 
             seen_keys.add(ckey)
             item_id = hashlib.sha1(f"{item['source_origin']}::{ckey}".encode("utf-8")).hexdigest()[:16]
+            ctx_before = item.get("context_before") or []
+            meta = classify_complexity_and_genre(text, ctx_before)
             record_item = {
                 "id": f"src_{item_id}",
                 "source_text": text,
@@ -758,10 +967,39 @@ def cmd_prepare_sources(args: argparse.Namespace) -> dict[str, Any]:
                 "context_type": item["context_type"],
                 "license": item["license"],
                 "group_id": item["group_id"],
-                "context_before": item.get("context_before") or [],
+                "context_before": ctx_before,
+                "complexity": meta["complexity"],
+                "genre": meta["genre"],
+                "_meta": meta,
             }
-            kept_items.append(record_item)
-            origin_counts[item["source_origin"]] += 1
+            candidates.append(record_item)
+
+    if smart_curate:
+        kept_items, curation_stats = curate_best_source_items(
+            candidates,
+            max_total=args.max_total,
+            max_opener_freq=int(getattr(args, "max_opener_freq", 200)),
+        )
+    else:
+        kept_items = []
+        tier_counts: Counter[str] = Counter()
+        genre_counts: Counter[str] = Counter()
+        unique_words: set[str] = set()
+        for item in candidates[: args.max_total if args.max_total else None]:
+            meta = item.pop("_meta", {})
+            tier_counts[item.get("complexity", "medium")] += 1
+            genre_counts[item.get("genre", "everyday_casual")] += 1
+            unique_words.update(meta.get("content_words", []))
+            kept_items.append(item)
+        curation_stats = {
+            "complexity_counts": dict(tier_counts),
+            "genre_counts": dict(genre_counts),
+            "unique_content_words": len(unique_words),
+            "opener_capped": 0,
+        }
+
+    for item in kept_items:
+        origin_counts[item["source_origin"]] += 1
 
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -772,9 +1010,12 @@ def cmd_prepare_sources(args: argparse.Namespace) -> dict[str, Any]:
     summary = {
         "command": "prepare-sources",
         "output_path": str(out_path),
+        "smart_curate": smart_curate,
+        "raw_usable_scanned": len(candidates),
         "kept_source_lines": len(kept_items),
         "heldout_keys_guarded": len(heldout_keys),
         "origins": dict(origin_counts),
+        "curation_stats": curation_stats,
         "skipped_breakdown": dict(skip_counts),
     }
     print(json.dumps(summary, indent=2, ensure_ascii=False))
@@ -1057,6 +1298,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--max-total", type=int, default=50000)
     p_prep.add_argument("--min-words", type=int, default=2)
     p_prep.add_argument("--max-words", type=int, default=45)
+    p_prep.add_argument("--smart-curate", action="store_true", help="Enable automatic 20/50/30 complexity balancing, sarcasm/idiom boost, rare-word novelty scoring & repetitive opener cap.")
+    p_prep.add_argument("--oversample-factor", type=int, default=3, help="Scan Nx raw candidates per target row when --smart-curate is enabled so only the richest rows are kept.")
+    p_prep.add_argument("--max-opener-freq", type=int, default=200, help="Max occurrences allowed for the same 3-word opener when --smart-curate is enabled.")
     p_prep.add_argument("--val-path", default=str(DEFAULT_VAL_PATH))
     p_prep.add_argument("--test-path", default=str(DEFAULT_TEST_PATH))
     p_prep.add_argument("--output", required=True, help="Output JSONL path for source_pool.jsonl.")

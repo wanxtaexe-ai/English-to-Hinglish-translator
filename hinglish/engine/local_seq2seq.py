@@ -81,6 +81,7 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
         self._device: str = "cpu"
         self._load_error: str | None = None
         self._architecture_family: str = "t5"
+        self._context_mode: str = "plain"
         self._source_lang_code: str = "eng_Latn"
         self._decoder_trigger_lang_code: str = "hin_Deva"
 
@@ -90,10 +91,25 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
             try:
                 data = json.loads(manifest_path.read_text(encoding="utf-8"))
                 self._architecture_family = str(data.get("architecture_family") or "t5").lower()
+                self._context_mode = str(data.get("context_mode") or "plain").lower()
                 self._source_lang_code = str(data.get("source_lang_code") or "eng_Latn")
                 self._decoder_trigger_lang_code = str(data.get("decoder_trigger_lang_code") or "hin_Deva")
             except (OSError, json.JSONDecodeError):
                 pass
+
+    def _format_nllb_input(self, source_text: str, context_packet: CompressedContextPacket) -> str:
+        src = source_text.strip()
+        if self._context_mode != "ctx_src_v1":
+            return src
+        prev_lines: list[str] = []
+        for turn in (context_packet.immediate_turns or [])[-2:]:
+            txt = str(turn.get("source_text") or "").strip()
+            if txt:
+                prev_lines.append(txt)
+        if prev_lines:
+            ctx_str = " | ".join(prev_lines)[-220:]
+            return f"[ctx] {ctx_str} || [src] {src}"
+        return f"[src] {src}"
 
     @property
     def is_loaded(self) -> bool:
@@ -201,7 +217,7 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
 
         is_nllb = self._architecture_family == "nllb"
         prompt = (
-            source_text.strip()
+            self._format_nllb_input(source_text, context_packet)
             if is_nllb
             else format_direct_seq2seq_input(
                 source_text,
