@@ -419,6 +419,103 @@ def split_anime_quote_sentences(raw_quote: str) -> list[str]:
     return [s.strip() for s in _SENTENCE_SPLIT_RE.split(text) if s.strip()]
 
 
+def parse_hf_dataset_spec(
+    spec: str,
+    default_limit: int = 10000,
+    default_mode: str = "standard",
+) -> tuple[str, int, str]:
+    """Parse an HF dataset shorthand, repo id, or full URL with optional :limit and @mode.
+
+    Examples:
+      'daily_dialog:40000' -> ('daily_dialog', 40000, 'standard')
+      'https://huggingface.co/datasets/owner/my-ds:25000@mature' -> ('owner/my-ds', 25000, 'mature')
+    """
+    cleaned = spec.strip()
+    mode = default_mode
+    if "@" in cleaned:
+        left, right = cleaned.rsplit("@", 1)
+        if right.strip() and "/" not in right and ":" not in right:
+            cleaned = left.strip()
+            mode = right.strip().lower()
+
+    limit = default_limit
+    if ":" in cleaned:
+        left, right = cleaned.rsplit(":", 1)
+        if right.strip().isdigit():
+            cleaned = left.strip()
+            limit = int(right.strip())
+
+    # Strip full Hugging Face dataset URL prefix cleanly
+    for prefix in ("https://huggingface.co/datasets/", "http://huggingface.co/datasets/", "huggingface.co/datasets/"):
+        if cleaned.lower().startswith(prefix):
+            cleaned = cleaned[len(prefix) :].strip("/")
+            # Strip trailing /tree/... or /blob/...
+            parts = cleaned.split("/")
+            if len(parts) >= 2:
+                cleaned = f"{parts[0]}/{parts[1]}"
+            break
+    return cleaned, limit, mode
+
+
+def extract_dialogue_turns_from_row(row: dict[str, Any]) -> list[tuple[str, list[str]]]:
+    """Extract clean (source_text, context_before) pairs from common text/dialogue/chat schemas."""
+    # 1. Multi-turn chat / conversation arrays (e.g. ShareGPT/OpenAI messages format)
+    for conv_key in ("conversations", "messages", "chat", "turns"):
+        arr = row.get(conv_key)
+        if isinstance(arr, list) and arr:
+            out: list[tuple[str, list[str]]] = []
+            prev: list[str] = []
+            for entry in arr:
+                if isinstance(entry, dict):
+                    role = str(entry.get("from") or entry.get("role") or "").strip().lower()
+                    if role == "system":
+                        continue
+                    raw_msg = entry.get("value") or entry.get("content") or entry.get("text") or ""
+                else:
+                    raw_msg = str(entry or "")
+                for sent in split_anime_quote_sentences(str(raw_msg)):
+                    if sent:
+                        out.append((sent, prev[-2:]))
+                        prev.append(sent)
+                        if len(prev) > 4:
+                            prev = prev[-2:]
+            if out:
+                return out
+
+    # 2. List of dialogue strings (e.g. DailyDialog 'dialog' / 'utterances')
+    for list_key in ("dialog", "utterances", "lines", "sentences"):
+        arr = row.get(list_key)
+        if isinstance(arr, list) and arr:
+            out = []
+            prev = []
+            for item in arr:
+                text = clean_english_source_line(str(item or ""))
+                if text:
+                    out.append((text, prev[-2:]))
+                    prev.append(text)
+                    if len(prev) > 4:
+                        prev = prev[-2:]
+            if out:
+                return out
+
+    # 3. Single text / dialogue / quote columns
+    lower_map = {str(k).strip().lower(): v for k, v in row.items()}
+    for col in ("source_text", "text", "utterance", "sentence", "quote", "dialogue", "line", "message", "content", "en", "response", "prompt"):
+        val = lower_map.get(col)
+        if isinstance(val, str) and val.strip():
+            ctx_before = list(row.get("context_before") or [])[-2:]
+            sents = split_anime_quote_sentences(val) if len(_WORD_RE.findall(val)) > 35 else [clean_english_source_line(val)]
+            out = []
+            prev = list(ctx_before)
+            for s in sents:
+                if s:
+                    out.append((s, prev[-2:]))
+                    prev.append(s)
+            if out:
+                return out
+    return []
+
+
 def iter_local_source_items(
     srt_dirs: list[Path],
     txt_files: list[Path],
@@ -527,17 +624,19 @@ def iter_local_source_items(
                     row = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                raw = row.get("source_text") or row.get("text") or row.get("en") or ""
-                text = clean_english_source_line(str(raw))
-                yield {
-                    "source_text": text,
-                    "source_origin": str(row.get("source_origin") or f"local_jsonl:{jpath.name}"),
-                    "context_type": str(row.get("context_type") or ContextType.DIALOGUE.value),
-                    "license": str(row.get("license") or "user_supplied_local"),
-                    "group_id": str(row.get("group_id") or f"{jpath.stem}_{idx // 20}"),
-                    "context_before": list(row.get("context_before") or [])[-2:],
-                    "mode": str(row.get("mode") or default_mode).strip().lower() or default_mode,
-                }
+                if not isinstance(row, dict):
+                    continue
+                row_mode = str(row.get("mode") or default_mode).strip().lower() or default_mode
+                for text, ctx_before in extract_dialogue_turns_from_row(row):
+                    yield {
+                        "source_text": text,
+                        "source_origin": str(row.get("source_origin") or f"local_jsonl:{jpath.name}"),
+                        "context_type": str(row.get("context_type") or ContextType.DIALOGUE.value),
+                        "license": str(row.get("license") or "user_supplied_local"),
+                        "group_id": str(row.get("group_id") or f"{jpath.stem}_{idx // 20}"),
+                        "context_before": ctx_before,
+                        "mode": row_mode,
+                    }
 
 
 def iter_hf_open_dialogue_sources(
@@ -565,12 +664,8 @@ def iter_hf_open_dialogue_sources(
 
     for spec in dataset_names:
         count = 0
-        if ":" in spec and spec.rsplit(":", 1)[1].isdigit():
-            raw_name, limit_str = spec.rsplit(":", 1)
-            dataset_limit = int(limit_str) * max(1, oversample_factor)
-        else:
-            raw_name = spec
-            dataset_limit = max_per_dataset * max(1, oversample_factor)
+        raw_name, base_limit, spec_mode = parse_hf_dataset_spec(spec, default_limit=max_per_dataset)
+        dataset_limit = base_limit * max(1, oversample_factor)
         key = raw_name.strip().lower()
         if key in {"opus_opensubtitles", "opensubtitles"}:
             # Stream OPUS OpenSubtitles (English movie/TV dialogue, research/non-commercial)
@@ -719,24 +814,21 @@ def iter_hf_open_dialogue_sources(
         else:
             ds = load_dataset(raw_name, split="train", streaming=True)
             for idx, row in enumerate(ds):
-                raw = (
-                    row.get("text")
-                    or row.get("utterance")
-                    or row.get("sentence")
-                    or row.get("source_text")
-                    or row.get("en")
-                    or ""
-                )
-                text = clean_english_source_line(str(raw))
-                yield {
-                    "source_text": text,
-                    "source_origin": f"hf:{raw_name}",
-                    "context_type": ContextType.DIALOGUE.value,
-                    "license": "see_upstream_hf_card",
-                    "group_id": f"hf_{idx // 25}",
-                    "context_before": [],
-                }
-                count += 1
+                if not isinstance(row, dict):
+                    continue
+                for text, ctx_before in extract_dialogue_turns_from_row(row):
+                    yield {
+                        "source_text": text,
+                        "source_origin": f"hf:{raw_name}",
+                        "context_type": ContextType.DIALOGUE.value,
+                        "license": "see_upstream_hf_card",
+                        "group_id": f"hf_{idx // 25}",
+                        "context_before": ctx_before,
+                        "mode": spec_mode,
+                    }
+                    count += 1
+                    if count >= dataset_limit:
+                        break
                 if count >= dataset_limit:
                     break
 

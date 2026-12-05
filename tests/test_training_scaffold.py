@@ -380,10 +380,34 @@ class TestTrainingScaffold(unittest.TestCase):
         from scripts.distill_hinglish_dataset import (
             build_arg_parser,
             cmd_prepare_sources,
+            extract_dialogue_turns_from_row,
             iter_ass_dialogue_lines,
             normalize_comic_allcaps,
+            parse_hf_dataset_spec,
             split_anime_quote_sentences,
         )
+
+        # Verify generic URL / :limit / @mode spec parser & multi-turn schema extractor
+        self.assertEqual(
+            parse_hf_dataset_spec("https://huggingface.co/datasets/owner/my-dialogue:25000@mature"),
+            ("owner/my-dialogue", 25000, "mature"),
+        )
+        self.assertEqual(
+            parse_hf_dataset_spec("daily_dialog:40000"),
+            ("daily_dialog", 40000, "standard"),
+        )
+        turns = extract_dialogue_turns_from_row(
+            {
+                "conversations": [
+                    {"from": "system", "value": "Ignore system message."},
+                    {"from": "human", "value": "Hey, are you ready for the match?"},
+                    {"from": "gpt", "value": "Born ready, let's win this!"},
+                ]
+            }
+        )
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1][0], "Born ready, let's win this!")
+        self.assertEqual(turns[1][1], ["Hey, are you ready for the match?"])
 
         ass_sample = (
             "[Events]\n"
