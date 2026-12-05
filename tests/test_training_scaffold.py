@@ -259,8 +259,60 @@ class TestTrainingScaffold(unittest.TestCase):
         self.assertGreaterEqual(len(nb["cells"]), 6)
         all_src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
         self.assertIn("scripts/distill_hinglish_dataset.py", all_src)
-        self.assertIn("scripts/train_direct_hinglish_kaggle.py", all_src)
+        self.assertIn("scripts/train_nllb_direct_hinglish.py", all_src)
+        self.assertIn("opus_opensubtitles", all_src)
+        self.assertIn("HF_TOKEN", all_src)
         self.assertIn("Qwen/Qwen2.5-7B-Instruct-AWQ", all_src)
+
+    def test_nllb_direct_training_dry_run_and_offline_manifest_detection(self) -> None:
+        import json
+        from hinglish.data.schema import iter_canonical_jsonl
+        from hinglish.engine import DirectHinglishSeq2SeqBackend
+        from scripts.train_nllb_direct_hinglish import dry_run_nllb_training
+
+        first_test_rec = next(iter_canonical_jsonl(Path("data/processed/test.jsonl")))
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            extra = tmp_path / "extra_distilled.jsonl"
+            extra.write_text(
+                json.dumps({"source_text": first_test_rec.source_text, "target_text": "leaked line"}) + "\n"
+                + json.dumps({"source_text": "Don't mess with me!", "target_text": "Mere saath panga mat lo!"}) + "\n"
+                + json.dumps({"source_text": "Bad script line", "target_text": "खराब हिंदी"}) + "\n",
+                encoding="utf-8",
+            )
+            rep = dry_run_nllb_training(
+                Path("configs/train_direct_hinglish_nllb_600m.json"),
+                extra_train_paths=[extra],
+            )
+            self.assertEqual(rep["architecture_family"], "nllb")
+            self.assertTrue(rep["forbid_intermediate_hindi_step"])
+            self.assertTrue(rep["keep_original_pretrained_tokenizer"])
+            self.assertEqual(rep["source_lang_code"], "eng_Latn")
+            self.assertEqual(rep["decoder_trigger_lang_code"], "hin_Deva")
+            # 7,861 base rows + 1 clean extra row (leaked test row & Devanagari row both excluded!)
+            self.assertEqual(rep["splits"]["train_rows"], 7862)
+            self.assertEqual(rep["splits"]["validation_rows"], 982)
+            self.assertEqual(rep["splits"]["test_rows"], 982)
+            self.assertFalse(rep["environment"]["can_train_here"])
+
+            # Verify NLLB manifest detection in DirectHinglishSeq2SeqBackend
+            fake_dir = tmp_path / "nllb_ct2"
+            fake_dir.mkdir()
+            (fake_dir / "direct_model_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "architecture_family": "nllb",
+                        "source_lang_code": "eng_Latn",
+                        "decoder_trigger_lang_code": "hin_Deva",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            backend = DirectHinglishSeq2SeqBackend(fake_dir)
+            backend._load_manifest()
+            self.assertEqual(backend._architecture_family, "nllb")
+            self.assertEqual(backend._source_lang_code, "eng_Latn")
+            self.assertEqual(backend._decoder_trigger_lang_code, "hin_Deva")
 
 
 if __name__ == "__main__":

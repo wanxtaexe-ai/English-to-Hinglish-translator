@@ -1,0 +1,52 @@
+{
+  "experiment_name": "direct-en-to-hinglish-nllb-600m-v1",
+  "translation_paradigm": "direct_en_to_roman_hinglish_end_to_end",
+  "architecture_family": "nllb",
+  "forbid_intermediate_hindi_step": true,
+  "base_model_id": "facebook/nllb-200-distilled-600M",
+  "base_model_license": "CC-BY-NC-4.0",
+  "keep_original_pretrained_tokenizer": true,
+  "source_lang_code": "eng_Latn",
+  "decoder_trigger_lang_code": "hin_Deva",
+  "decoder_trigger_note": "Single-pass direct en -> hi-Latn fine-tuning: hin_Deva is used strictly as NLLB's native 1-token decoder trigger so NLLB leverages its pretrained English->Hindi semantic bridge while outputting 100% Roman Hinglish directly (zero Devanagari targets, zero intermediate Hindi step, zero CTranslate2 special-token breakage).",
+  "data": {
+    "train_path": "data/processed/train.jsonl",
+    "validation_path": "data/processed/validation.jsonl",
+    "test_path": "data/processed/test.jsonl",
+    "recommended_distilled_scale_rows": 300000
+  },
+  "training": {
+    "num_train_epochs": 3,
+    "per_device_train_batch_size": 8,
+    "per_device_eval_batch_size": 16,
+    "gradient_accumulation_steps": 4,
+    "learning_rate": 5e-5,
+    "warmup_ratio": 0.05,
+    "weight_decay": 0.01,
+    "lr_scheduler_type": "cosine",
+    "max_source_length": 192,
+    "max_target_length": 192,
+    "fp16": true,
+    "bf16": false,
+    "gradient_checkpointing": true,
+    "seed": 42,
+    "eval_steps": 1000,
+    "save_steps": 1000,
+    "save_total_limit": 2,
+    "predict_with_generate": true,
+    "generation_max_length": 192,
+    "generation_num_beams": 4
+  },
+  "offline_export": {
+    "export_ctranslate2_int8": true,
+    "quantization": "int8",
+    "estimated_int8_size_mb": 620,
+    "target_runtime": "DirectHinglishSeq2SeqBackend (offline CPU/mobile CTranslate2 INT8, zero API keys)",
+    "recommended_hub": "Hugging Face Hub (supports up to 50 GB per file; GitHub caps files at 100 MB)"
+  },
+  "recommended_hardware": {
+    "platform": "Google Colab (free T4 16GB) or Kaggle Notebooks (free GPU T4 x2 32GB, Save & Run All)",
+    "min_gpu_vram_gb": 15,
+    "cost_usd": 0
+  }
+}

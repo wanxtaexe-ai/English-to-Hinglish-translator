@@ -11,6 +11,7 @@ Stays 100% stdlib-safe at import time so zero-dependency environments keep worki
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +80,20 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
         self._model: Any = None
         self._device: str = "cpu"
         self._load_error: str | None = None
+        self._architecture_family: str = "t5"
+        self._source_lang_code: str = "eng_Latn"
+        self._decoder_trigger_lang_code: str = "hin_Deva"
+
+    def _load_manifest(self) -> None:
+        manifest_path = self.model_dir / "direct_model_manifest.json"
+        if manifest_path.exists():
+            try:
+                data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                self._architecture_family = str(data.get("architecture_family") or "t5").lower()
+                self._source_lang_code = str(data.get("source_lang_code") or "eng_Latn")
+                self._decoder_trigger_lang_code = str(data.get("decoder_trigger_lang_code") or "hin_Deva")
+            except (OSError, json.JSONDecodeError):
+                pass
 
     @property
     def is_loaded(self) -> bool:
@@ -103,6 +118,11 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
             self._load_error = f"Directory lacks CTranslate2 model.bin or HF config.json: {self.model_dir}"
             return False
 
+        self._load_manifest()
+        tok_kwargs: dict[str, Any] = {"local_files_only": True}
+        if self._architecture_family == "nllb":
+            tok_kwargs["src_lang"] = self._source_lang_code
+
         if fmt == "ctranslate2":
             if importlib.util.find_spec("ctranslate2") is None or importlib.util.find_spec("transformers") is None:
                 self._load_error = "CTranslate2 INT8 weights found, but `ctranslate2` or `transformers` is not installed."
@@ -111,7 +131,7 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
             from transformers import AutoTokenizer  # type: ignore[import-not-found]
 
             ct2_device = "cuda" if (self._device_pref == "cuda") else "cpu"
-            self._tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir), local_files_only=True)
+            self._tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir), **tok_kwargs)
             self._translator = ctranslate2.Translator(str(self.model_dir), device=ct2_device, compute_type="int8")
             self._device = ct2_device
             self._runtime = "ctranslate2"
@@ -128,7 +148,7 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
         self._device = "cuda" if (self._device_pref == "auto" and torch.cuda.is_available()) else (
             self._device_pref if self._device_pref in {"cpu", "cuda"} else "cpu"
         )
-        self._tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir), local_files_only=True)
+        self._tokenizer = AutoTokenizer.from_pretrained(str(self.model_dir), **tok_kwargs)
         self._model = AutoModelForSeq2SeqLM.from_pretrained(str(self.model_dir), local_files_only=True).to(self._device)
         self._model.eval()
         self._runtime = "transformers"
@@ -177,45 +197,60 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
         num_alternatives: int = 1,
     ) -> list[str]:
         if not self.is_loaded:
-            raise RuntimeError(self.status().detail)
+            raise RuntimeError(self.status().message)
 
-        prompt = format_direct_seq2seq_input(
-            source_text,
-            context_packet,
-            gender_conditioning,
-            style,
-            task_prefix=self.task_prefix,
-            include_compact_tags=self.include_compact_tags,
+        is_nllb = self._architecture_family == "nllb"
+        prompt = (
+            source_text.strip()
+            if is_nllb
+            else format_direct_seq2seq_input(
+                source_text,
+                context_packet,
+                gender_conditioning,
+                style,
+                task_prefix=self.task_prefix,
+                include_compact_tags=self.include_compact_tags,
+            )
         )
         n_alt = max(1, num_alternatives)
         beams = max(self.num_beams, n_alt)
 
         if self._runtime == "ctranslate2":
+            if is_nllb:
+                self._tokenizer.src_lang = self._source_lang_code
             tokens = self._tokenizer.convert_ids_to_tokens(self._tokenizer.encode(prompt))
-            results = self._translator.translate_batch(
-                [tokens],
-                beam_size=beams,
-                num_hypotheses=n_alt,
-                max_decoding_length=self.max_new_tokens,
-            )
+            ct2_kwargs: dict[str, Any] = {
+                "beam_size": beams,
+                "num_hypotheses": n_alt,
+                "max_decoding_length": self.max_new_tokens,
+            }
+            if is_nllb:
+                ct2_kwargs["target_prefix"] = [[self._decoder_trigger_lang_code]]
+            results = self._translator.translate_batch([tokens], **ct2_kwargs)
             out: list[str] = []
             for hyp_tokens in results[0].hypotheses:
+                if is_nllb and hyp_tokens and hyp_tokens[0] == self._decoder_trigger_lang_code:
+                    hyp_tokens = hyp_tokens[1:]
                 ids = self._tokenizer.convert_tokens_to_ids(hyp_tokens)
                 out.append(str(self._tokenizer.decode(ids, skip_special_tokens=True)).strip())
             return out
 
         import torch  # type: ignore[import-not-found]
 
+        if is_nllb:
+            self._tokenizer.src_lang = self._source_lang_code
         encoded = self._tokenizer(prompt, return_tensors="pt", truncation=True, max_length=256)
         encoded = {k: v.to(self._device) for k, v in encoded.items()}
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": self.max_new_tokens,
+            "num_beams": beams,
+            "num_return_sequences": n_alt,
+            "early_stopping": True,
+        }
+        if is_nllb:
+            gen_kwargs["forced_bos_token_id"] = self._tokenizer.convert_tokens_to_ids(self._decoder_trigger_lang_code)
         with torch.no_grad():
-            generated = self._model.generate(
-                **encoded,
-                max_new_tokens=self.max_new_tokens,
-                num_beams=beams,
-                num_return_sequences=n_alt,
-                early_stopping=True,
-            )
+            generated = self._model.generate(**encoded, **gen_kwargs)
         return [str(self._tokenizer.decode(seq, skip_special_tokens=True)).strip() for seq in generated]
 
 

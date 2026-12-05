@@ -235,10 +235,48 @@ def iter_hf_open_dialogue_sources(
             "Install it in Colab/Kaggle via: pip install -q datasets"
         ) from exc
 
-    for name in dataset_names:
+    for spec in dataset_names:
         count = 0
-        key = name.strip().lower()
-        if key == "daily_dialog":
+        if ":" in spec and spec.rsplit(":", 1)[1].isdigit():
+            raw_name, limit_str = spec.rsplit(":", 1)
+            dataset_limit = int(limit_str)
+        else:
+            raw_name = spec
+            dataset_limit = max_per_dataset
+        key = raw_name.strip().lower()
+        if key in {"opus_opensubtitles", "opensubtitles"}:
+            # Stream OPUS OpenSubtitles (English movie/TV dialogue, research/non-commercial)
+            # Uses streaming=True so Colab/Kaggle never needs to download gigabytes up front.
+            ds = None
+            for pair in ("en-hi", "en-fr", "en-es"):
+                try:
+                    ds = load_dataset("Helsinki-NLP/open_subtitles", pair, split="train", streaming=True)
+                    break
+                except Exception:
+                    continue
+            if ds is None:
+                ds = load_dataset("open_subtitles", lang1="en", lang2="hi", split="train", streaming=True)
+            prev_sub: list[str] = []
+            for idx, row in enumerate(ds):
+                trans = row.get("translation") or {}
+                raw_en = str(trans.get("en") or row.get("text") or "")
+                text = clean_english_source_line(raw_en)
+                yield {
+                    "source_text": text,
+                    "source_origin": "hf:opus_opensubtitles",
+                    "context_type": ContextType.SUBTITLE.value,
+                    "license": "opus_research_non_commercial_private_only",
+                    "group_id": f"opensub_{idx // 40}",
+                    "context_before": prev_sub[-2:],
+                }
+                if text:
+                    prev_sub.append(text)
+                    if len(prev_sub) > 4:
+                        prev_sub = prev_sub[-2:]
+                count += 1
+                if count >= dataset_limit:
+                    break
+        elif key == "daily_dialog":
             ds = load_dataset("daily_dialog", split="train", trust_remote_code=True)
             for dlg_idx, row in enumerate(ds):
                 turns = row.get("dialog") or []
@@ -256,9 +294,9 @@ def iter_hf_open_dialogue_sources(
                     if text:
                         prev.append(text)
                     count += 1
-                    if count >= max_per_dataset:
+                    if count >= dataset_limit:
                         break
-                if count >= max_per_dataset:
+                if count >= dataset_limit:
                     break
         elif key == "empathetic_dialogues":
             ds = load_dataset("facebook/empathetic_dialogues", split="train", trust_remote_code=True)
@@ -279,7 +317,7 @@ def iter_hf_open_dialogue_sources(
                 if text:
                     prev.append(text)
                 count += 1
-                if count >= max_per_dataset:
+                if count >= dataset_limit:
                     break
         elif key == "tatoeba":
             ds = load_dataset("Helsinki-NLP/tatoeba_mt", "eng-hin", split="test", trust_remote_code=True)
@@ -294,10 +332,10 @@ def iter_hf_open_dialogue_sources(
                     "context_before": [],
                 }
                 count += 1
-                if count >= max_per_dataset:
+                if count >= dataset_limit:
                     break
         else:
-            ds = load_dataset(name, split="train")
+            ds = load_dataset(raw_name, split="train", streaming=True)
             for idx, row in enumerate(ds):
                 raw = (
                     row.get("text")
@@ -310,14 +348,14 @@ def iter_hf_open_dialogue_sources(
                 text = clean_english_source_line(str(raw))
                 yield {
                     "source_text": text,
-                    "source_origin": f"hf:{name}",
+                    "source_origin": f"hf:{raw_name}",
                     "context_type": ContextType.DIALOGUE.value,
                     "license": "see_upstream_hf_card",
                     "group_id": f"hf_{idx // 25}",
                     "context_before": [],
                 }
                 count += 1
-                if count >= max_per_dataset:
+                if count >= dataset_limit:
                     break
 
 
@@ -339,7 +377,9 @@ def build_teacher_system_prompt(style_profile: dict[str, Any]) -> str:
         "2. Clean consistent spelling: use 'main' (I), 'mein' (in), 'hoon' (am), 'nahi' (no/not), "
         "'woh' (that/he/she), 'yeh' (this), 'zyada' (more), 'kyun' (why), 'bahut' (very). "
         f"Avoid messy SMS shorthand ({avoid_sms}).\n"
-        f"3. Preserve character names, Japanese honorifics ({honorifics}), stutters, and emotional tone/bluntness faithfully.\n"
+        f"3. Preserve character names, Japanese honorifics ({honorifics}), stutters, and the speaker's exact register, "
+        "sarcasm, mature/R-rated movie or anime bluntness, slang, and dramatic intensity faithfully — do NOT sanitize gritty "
+        "fictional dialogue into stiff formal Hindi, and do NOT lecture or refuse fictional movie/series lines.\n"
         "4. If speaker gender is NOT clear from context, prefer gender-neutral Hinglish phrasing instead of guessing.\n"
         "5. Output ONLY the final single-line Roman Hinglish translation — NO explanations, NO quotes, NO labels, NO markdown."
     )
@@ -859,6 +899,50 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
     }
     report_path = out_dir / "distill_report.json"
     report_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    if getattr(args, "hf_push_repo", None):
+        hf_url = push_distill_dir_to_hf(
+            out_dir,
+            args.hf_push_repo,
+            private=not getattr(args, "public_hf", False),
+        )
+        summary["hf_pushed_url"] = hf_url
+        report_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return summary
+
+
+def push_distill_dir_to_hf(out_dir: Path, repo_id: str, *, private: bool = True) -> str:
+    """Upload distilled dataset artifacts to Hugging Face Hub (supports 50 GB+ files)."""
+    from huggingface_hub import HfApi  # type: ignore
+
+    api = HfApi(token=os.environ.get("HF_TOKEN") or True)
+    api.create_repo(repo_id=repo_id, repo_type="dataset", private=private, exist_ok=True)
+    for fname in ("distilled_train.jsonl", "distill_report.json", "processed_ids.txt"):
+        fpath = out_dir / fname
+        if fpath.exists():
+            api.upload_file(
+                path_or_fileobj=str(fpath),
+                path_in_repo=fname,
+                repo_id=repo_id,
+                repo_type="dataset",
+            )
+    return f"https://huggingface.co/datasets/{repo_id}"
+
+
+def cmd_push_hf(args: argparse.Namespace) -> dict[str, Any]:
+    out_dir = Path(args.output_dir)
+    if not (out_dir / "distilled_train.jsonl").exists():
+        raise FileNotFoundError(f"distilled_train.jsonl not found inside {out_dir}")
+    url = push_distill_dir_to_hf(out_dir, args.hf_repo, private=not args.public)
+    summary = {
+        "command": "push-hf",
+        "output_dir": str(out_dir),
+        "hf_repo": args.hf_repo,
+        "private": not args.public,
+        "url": url,
+    }
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return summary
 
@@ -970,12 +1054,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--val-path", default=str(DEFAULT_VAL_PATH))
     p_gen.add_argument("--test-path", default=str(DEFAULT_TEST_PATH))
     p_gen.add_argument("--dry-run", action="store_true", help="Use mock teacher locally for zero-GPU pipeline verification.")
+    p_gen.add_argument("--hf-push-repo", default=None, help="Optional HF Dataset repo (e.g. username/hinglish-300k-direct) to upload checkpoint after run.")
+    p_gen.add_argument("--public-hf", action="store_true", help="Make pushed HF dataset public (default: private).")
     p_gen.add_argument("--quiet", action="store_true")
 
     p_aud = sub.add_parser("audit", help="Audit distilled JSONL for zero leakage, Roman purity & training readiness.")
     p_aud.add_argument("--input-jsonl", required=True)
     p_aud.add_argument("--val-path", default=str(DEFAULT_VAL_PATH))
     p_aud.add_argument("--test-path", default=str(DEFAULT_TEST_PATH))
+
+    p_push = sub.add_parser("push-hf", help="Upload distilled_train.jsonl + resume state to Hugging Face Dataset Hub.")
+    p_push.add_argument("--output-dir", required=True)
+    p_push.add_argument("--hf-repo", required=True, help="Target HF Dataset repo id (e.g. username/hinglish-300k-direct).")
+    p_push.add_argument("--public", action="store_true", help="Make repo public (default: private).")
 
     return parser
 
@@ -989,6 +1080,8 @@ def main(argv: list[str] | None = None) -> int:
         cmd_generate(args)
     elif args.subcommand == "audit":
         cmd_audit(args)
+    elif args.subcommand == "push-hf":
+        cmd_push_hf(args)
     return 0
 
 
