@@ -262,7 +262,15 @@ class TestTrainingScaffold(unittest.TestCase):
         self.assertIn("scripts/train_nllb_direct_hinglish.py", all_src)
         self.assertIn("opus_opensubtitles", all_src)
         self.assertIn("HF_TOKEN", all_src)
-        self.assertIn("Qwen/Qwen2.5-7B-Instruct-AWQ", all_src)
+        self.assertIn("nicklas373/Huihui-Qwen3.5-9B-abliterated-AWQ", all_src)
+
+        # Verify Qwen3.5 <think>...</think> reasoning block stripping
+        from scripts.distill_hinglish_dataset import postprocess_teacher_output
+        self.assertEqual(
+            postprocess_teacher_output("<think>\nThinking about tone...\n</think>\nAbey ruk ja yaar!"),
+            "Abey ruk ja yaar!",
+        )
+        self.assertEqual(postprocess_teacher_output("<think>unfinished reasoning"), "")
 
     def test_nllb_direct_training_dry_run_and_offline_manifest_detection(self) -> None:
         import json

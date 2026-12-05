@@ -65,11 +65,12 @@ from hinglish.subtitles.processor import iter_subtitle_cues
 DEFAULT_STYLE_PROFILE = ROOT / "configs" / "anime_style_profile.json"
 DEFAULT_VAL_PATH = ROOT / "data" / "processed" / "validation.jsonl"
 DEFAULT_TEST_PATH = ROOT / "data" / "processed" / "test.jsonl"
-DEFAULT_TEACHER_MODEL = "Qwen/Qwen2.5-7B-Instruct-AWQ"
+DEFAULT_TEACHER_MODEL = "nicklas373/Huihui-Qwen3.5-9B-abliterated-AWQ"
 
 # Bracket-only sound effects / subtitle noise like [Music], (Laughs), ♪ ... ♪
 _SFX_ONLY_RE = re.compile(r"^\s*(?:\[[^\]]*\]|\([^)]*\)|♪[^♪]*♪|<[^>]*>)+\s*$")
 _HTML_TAG_RE = re.compile(r"</?(?:i|b|u|font|br)[^>]*>", re.IGNORECASE)
+_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
 _WHITESPACE_RE = re.compile(r"\s+")
 _WORD_RE = re.compile(r"[A-Za-z0-9']+")
 _DEVANAGARI_OR_INDIC_RE = re.compile(r"[\u0900-\u0D7F]")
@@ -395,8 +396,13 @@ def build_teacher_user_prompt(item: dict[str, Any]) -> str:
 
 
 def postprocess_teacher_output(raw_output: str) -> str:
-    """Strip harmless outer quotes/whitespace while keeping genuine content intact."""
-    text = (raw_output or "").strip()
+    """Strip reasoning blocks and harmless outer quotes/whitespace cleanly."""
+    text = _THINK_BLOCK_RE.sub("", raw_output or "").strip()
+    # Handle truncated unclosed <think> tag if max_tokens was hit mid-thought
+    if "<think>" in text.lower():
+        text = text.split("</think>")[-1].strip()
+        if text.lower().startswith("<think>"):
+            return ""
     # Keep first non-empty line if teacher added trailing notes after blank line
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     if lines:
@@ -521,17 +527,25 @@ class MockTeacherBackend(BaseTeacherBackend):
 
 
 class VLLMTeacherBackend(BaseTeacherBackend):
-    """High-throughput batched Qwen teacher using vLLM (tuned for Colab/Kaggle T4)."""
+    """High-throughput batched Qwen teacher using vLLM (tuned for Colab/Kaggle T4).
+
+    Supports both `compressed-tensors` AWQ (e.g. nicklas373/Huihui-Qwen3.5-9B-abliterated-AWQ)
+    and legacy AWQ/GPTQ checkpoints by letting vLLM auto-detect quantization from config.json
+    when `quantization='auto'`.
+    """
 
     def __init__(
         self,
         model_id: str,
         *,
+        tokenizer_id: str | None = None,
         tensor_parallel_size: int = 1,
         gpu_memory_utilization: float = 0.85,
         max_model_len: int = 2048,
+        max_num_seqs: int = 32,
         quantization: str | None = "auto",
-        enforce_eager: bool = False,
+        language_model_only: bool = True,
+        enforce_eager: bool = True,
         temperature: float = 0.25,
         top_p: float = 0.9,
         max_tokens: int = 160,
@@ -539,15 +553,13 @@ class VLLMTeacherBackend(BaseTeacherBackend):
         from transformers import AutoTokenizer  # type: ignore
         from vllm import LLM, SamplingParams  # type: ignore
 
-        resolved_quant: str | None = quantization
-        if quantization == "auto":
-            low = model_id.lower()
-            if "awq" in low:
-                resolved_quant = "awq"
-            elif "gptq" in low:
-                resolved_quant = "gptq"
-            else:
-                resolved_quant = None
+        resolved_tokenizer = tokenizer_id
+        if not resolved_tokenizer and "qwen3.5-9b" in model_id.lower():
+            resolved_tokenizer = "Qwen/Qwen3.5-9B"
+
+        resolved_quant: str | None = None
+        if quantization and quantization.lower() not in {"auto", "none"}:
+            resolved_quant = quantization
 
         llm_kwargs: dict[str, Any] = {
             "model": model_id,
@@ -555,14 +567,27 @@ class VLLMTeacherBackend(BaseTeacherBackend):
             "tensor_parallel_size": tensor_parallel_size,
             "gpu_memory_utilization": gpu_memory_utilization,
             "max_model_len": max_model_len,
+            "max_num_seqs": max_num_seqs,
             "enforce_eager": enforce_eager,
             "trust_remote_code": True,
         }
+        if resolved_tokenizer:
+            llm_kwargs["tokenizer"] = resolved_tokenizer
         if resolved_quant:
             llm_kwargs["quantization"] = resolved_quant
+        if language_model_only:
+            llm_kwargs["language_model_only"] = True
 
-        self.tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
-        self.llm = LLM(**llm_kwargs)
+        self.tokenizer = AutoTokenizer.from_pretrained(resolved_tokenizer or model_id, trust_remote_code=True)
+        try:
+            self.llm = LLM(**llm_kwargs)
+        except TypeError as exc:
+            # Older vLLM versions without `language_model_only` kwarg
+            if "language_model_only" in str(exc) and "language_model_only" in llm_kwargs:
+                llm_kwargs.pop("language_model_only", None)
+                self.llm = LLM(**llm_kwargs)
+            else:
+                raise
         self.sampling_params = SamplingParams(
             temperature=temperature,
             top_p=top_p,
@@ -807,10 +832,13 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
     elif backend_choice == "vllm":
         backend = VLLMTeacherBackend(
             args.teacher_model,
+            tokenizer_id=args.tokenizer_id,
             tensor_parallel_size=args.tensor_parallel_size,
             gpu_memory_utilization=args.gpu_memory_utilization,
             max_model_len=args.max_model_len,
+            max_num_seqs=args.max_num_seqs,
             quantization=args.quantization,
+            language_model_only=not args.keep_vision_encoder,
             enforce_eager=args.enforce_eager,
             temperature=args.temperature,
             max_tokens=args.max_tokens,
@@ -1036,15 +1064,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_gen = sub.add_parser("generate", help="Run Qwen teacher distillation with auto-resume & 12-check QC.")
     p_gen.add_argument("--source-pool", required=True, help="Input source_pool.jsonl from prepare-sources.")
     p_gen.add_argument("--output-dir", required=True, help="Output directory (e.g. /content/drive/MyDrive/hinglish_distill).")
-    p_gen.add_argument("--teacher-model", default=DEFAULT_TEACHER_MODEL, help="Hugging Face Qwen checkpoint (e.g. Qwen/Qwen2.5-7B-Instruct-AWQ or compatible AWQ/Instruct checkpoint).")
+    p_gen.add_argument("--teacher-model", default=DEFAULT_TEACHER_MODEL, help="Hugging Face Qwen checkpoint (default: nicklas373/Huihui-Qwen3.5-9B-abliterated-AWQ).")
+    p_gen.add_argument("--tokenizer-id", default=None, help="Optional tokenizer repo override (auto-uses Qwen/Qwen3.5-9B for Qwen3.5-9B checkpoints).")
     p_gen.add_argument("--backend", choices=["vllm", "transformers", "mock"], default="vllm")
     p_gen.add_argument("--style-profile", default=str(DEFAULT_STYLE_PROFILE))
-    p_gen.add_argument("--batch-size", type=int, default=64)
+    p_gen.add_argument("--batch-size", type=int, default=32)
     p_gen.add_argument("--tensor-parallel-size", type=int, default=1, help="1 for Colab T4, 2 for Kaggle T4 x2.")
     p_gen.add_argument("--gpu-memory-utilization", type=float, default=0.85)
     p_gen.add_argument("--max-model-len", type=int, default=2048)
-    p_gen.add_argument("--quantization", default="auto", help="auto, awq, gptq, bitsandbytes, or none.")
-    p_gen.add_argument("--enforce-eager", action="store_true", help="Disable CUDA graphs if T4 VRAM is tight.")
+    p_gen.add_argument("--max-num-seqs", type=int, default=32, help="Max concurrent vLLM sequences (32 is T4-safe for Qwen3.5 hybrid attention).")
+    p_gen.add_argument("--quantization", default="auto", help="auto (reads config.json: compressed-tensors/awq/gptq), compressed-tensors, awq, gptq, bitsandbytes, or none.")
+    p_gen.add_argument("--keep-vision-encoder", action="store_true", help="Keep VLM vision encoder loaded (default skips it via language_model_only=True to save ~2GB VRAM on T4).")
+    p_gen.add_argument("--enforce-eager", action="store_true", default=True, help="Enable eager mode on Tesla T4 (sm_75) to avoid CUDA graph / Mamba cache OOM.")
+    p_gen.add_argument("--no-enforce-eager", dest="enforce_eager", action="store_false", help="Enable CUDA graphs on newer GPUs (L4/A100/H100).")
     p_gen.add_argument("--no-4bit", action="store_true", help="Disable 4-bit bitsandbytes in transformers fallback.")
     p_gen.add_argument("--temperature", type=float, default=0.25)
     p_gen.add_argument("--max-tokens", type=int, default=160)
