@@ -167,6 +167,101 @@ class TestTrainingScaffold(unittest.TestCase):
         self.assertIn("spk=female", prompt)
         self.assertIn("I won't let him die.", prompt)
 
+    def test_direct_teacher_distillation_pipeline_and_colab_notebook(self) -> None:
+        import json
+        from hinglish.data.schema import iter_canonical_jsonl
+        from scripts.distill_hinglish_dataset import build_arg_parser, cmd_audit, cmd_generate, cmd_prepare_sources
+
+        # Grab one real held-out test source line to confirm strict zero-leakage blocking
+        first_test_rec = next(iter_canonical_jsonl(Path("data/processed/test.jsonl")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            srt_dir = tmp_path / "srts"
+            srt_dir.mkdir()
+            (srt_dir / "sample_ep.srt").write_text(
+                "1\n00:00:01,000 --> 00:00:03,000\n[Music]\n\n"
+                "2\n00:00:03,500 --> 00:00:05,500\nOkay buddy, let's head home right now.\n\n"
+                "3\n00:00:06,000 --> 00:00:08,000\nSynced by OpenSubtitles.org\n\n"
+                f"4\n00:00:08,500 --> 00:00:10,500\n{first_test_rec.source_text}\n",
+                encoding="utf-8",
+            )
+            txt_in = tmp_path / "extra.txt"
+            txt_in.write_text(
+                "Okay buddy, let's head home right now.\n"
+                "This line triggers bad_devanagari filter check.\n"
+                "This line triggers bad_refusal filter check.\n"
+                "This line triggers bad_literal filter check.\n"
+                "Wait a second, don't run away like that!\n",
+                encoding="utf-8",
+            )
+
+            pool_path = tmp_path / "source_pool.jsonl"
+            parser = build_arg_parser()
+            prep_args = parser.parse_args(
+                [
+                    "prepare-sources",
+                    "--input-srt-dir",
+                    str(srt_dir),
+                    "--input-txt",
+                    str(txt_in),
+                    "--output",
+                    str(pool_path),
+                ]
+            )
+            prep_summary = cmd_prepare_sources(prep_args)
+            self.assertEqual(prep_summary["kept_source_lines"], 5)
+            self.assertGreaterEqual(prep_summary["skipped_breakdown"].get("heldout_leakage_blocked", 0), 1)
+            self.assertGreaterEqual(prep_summary["skipped_breakdown"].get("sfx_only", 0), 1)
+            self.assertGreaterEqual(prep_summary["skipped_breakdown"].get("subtitle_credit", 0), 1)
+            self.assertGreaterEqual(prep_summary["skipped_breakdown"].get("duplicate_source", 0), 1)
+
+            distill_dir = tmp_path / "distill_out"
+            gen_args = parser.parse_args(
+                [
+                    "generate",
+                    "--source-pool",
+                    str(pool_path),
+                    "--output-dir",
+                    str(distill_dir),
+                    "--dry-run",
+                    "--resume",
+                    "--quiet",
+                ]
+            )
+            gen_summary = cmd_generate(gen_args)
+            self.assertTrue(gen_summary["direct_en_to_hi_latn"])
+            self.assertTrue(gen_summary["forbid_intermediate_hindi_step"])
+            self.assertEqual(gen_summary["accepted_this_run"], 2)
+            self.assertEqual(gen_summary["rejected_this_run"], 3)
+            self.assertIn("non_roman_script_leak", gen_summary["rejection_breakdown"])
+            self.assertIn("llm_refusal", gen_summary["rejection_breakdown"])
+
+            # Re-running with --resume must skip all 5 already-processed items
+            resume_summary = cmd_generate(gen_args)
+            self.assertEqual(resume_summary["resumed_previously_done"], 5)
+            self.assertEqual(resume_summary["processed_this_run"], 0)
+
+            # Audit must confirm 100% Roman purity, 0 leakage, and honest synthetic provenance
+            audit_args = parser.parse_args(
+                ["audit", "--input-jsonl", str(distill_dir / "distilled_train.jsonl")]
+            )
+            audit_summary = cmd_audit(audit_args)
+            self.assertTrue(audit_summary["ready_for_direct_student_training"])
+            self.assertEqual(audit_summary["total_records"], 2)
+            self.assertEqual(audit_summary["heldout_leakage_count"], 0)
+            self.assertEqual(audit_summary["non_roman_count"], 0)
+            self.assertEqual(audit_summary["mislabeled_non_synthetic_count"], 0)
+
+        # Verify Colab/Kaggle notebook JSON structure & script references
+        nb = json.loads(Path("notebooks/colab_distill_and_train_direct_hinglish.ipynb").read_text(encoding="utf-8"))
+        self.assertEqual(nb["nbformat"], 4)
+        self.assertGreaterEqual(len(nb["cells"]), 6)
+        all_src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
+        self.assertIn("scripts/distill_hinglish_dataset.py", all_src)
+        self.assertIn("scripts/train_direct_hinglish_kaggle.py", all_src)
+        self.assertIn("Qwen/Qwen2.5-7B-Instruct-AWQ", all_src)
+
 
 if __name__ == "__main__":
     unittest.main()

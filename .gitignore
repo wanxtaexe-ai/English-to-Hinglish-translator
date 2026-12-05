@@ -24,3 +24,5 @@ models/
 checkpoints/
 datasets/raw/
 datasets/processed/
+data/private_distill/
+distill_output/

@@ -1,0 +1,996 @@
+#!/usr/bin/env python3
+"""Direct English -> Roman Hinglish (en -> hi-Latn) Teacher Distillation Pipeline.
+
+Runs locally on Google Colab (free T4 + Google Drive resume) or Kaggle (GPU T4 x2)
+with ZERO external API keys using an open-weight Qwen teacher via vLLM (or
+Transformers fallback) to build a clean, quality-gated synthetic dialogue dataset
+for training our own tiny offline direct `en -> hi-Latn` student model.
+
+Design guarantees:
+- 100% direct `English -> Roman Hinglish` (NO intermediate Devanagari Hindi step).
+- Protected dataset splits (`data/processed/{train,validation,test}.jsonl`) are
+  NEVER modified, and any English line colliding with `validation.jsonl` or
+  `test.jsonl` is automatically excluded (zero data leakage).
+- Every distilled row is honestly tagged `source_type="synthetic"` and
+  `origin_stage="generated"` with teacher model provenance (never mislabeled human).
+- Every output passes our 12-check `validate_canonical_record` validator,
+  refusal/meta-chatter rejection, 100% Roman purity check, and style audit before
+  entering `distilled_train.jsonl`.
+- Crash-proof per-batch JSONL checkpointing with `--resume` so mobile Colab tab
+  disconnects never lose completed batches.
+
+Subcommands:
+  prepare-sources   Collect & deduplicate clean English dialogue lines from
+                    open-license HF datasets (daily_dialog, empathetic_dialogues,
+                    tatoeba) and/or private local .srt/.vtt/.txt/.jsonl files.
+  generate          Run batched Qwen teacher (vLLM or Transformers) with
+                    style-profile prompting, auto-resume, and real-time QC.
+  audit             Audit a distilled JSONL dataset for leakage, Roman purity,
+                    length ratio, and readiness for `train_direct_hinglish_kaggle.py`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any, Iterable, Iterator
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from hinglish.data.deduplicate import canonical_key_text
+from hinglish.data.normalize import normalize_text
+from hinglish.data.schema import (
+    CanonicalRecord,
+    ContextType,
+    OriginStage,
+    Provenance,
+    QualityStatus,
+    SourceType,
+    iter_canonical_jsonl,
+    make_deterministic_id,
+)
+from hinglish.data.validate import validate_canonical_record
+from hinglish.evaluation.metrics import script_purity_rate
+from hinglish.subtitles.processor import iter_subtitle_cues
+
+DEFAULT_STYLE_PROFILE = ROOT / "configs" / "anime_style_profile.json"
+DEFAULT_VAL_PATH = ROOT / "data" / "processed" / "validation.jsonl"
+DEFAULT_TEST_PATH = ROOT / "data" / "processed" / "test.jsonl"
+DEFAULT_TEACHER_MODEL = "Qwen/Qwen2.5-7B-Instruct-AWQ"
+
+# Bracket-only sound effects / subtitle noise like [Music], (Laughs), ♪ ... ♪
+_SFX_ONLY_RE = re.compile(r"^\s*(?:\[[^\]]*\]|\([^)]*\)|♪[^♪]*♪|<[^>]*>)+\s*$")
+_HTML_TAG_RE = re.compile(r"</?(?:i|b|u|font|br)[^>]*>", re.IGNORECASE)
+_WHITESPACE_RE = re.compile(r"\s+")
+_WORD_RE = re.compile(r"[A-Za-z0-9']+")
+_DEVANAGARI_OR_INDIC_RE = re.compile(r"[\u0900-\u0D7F]")
+
+# Refusal / meta-chatter signatures from instruction-tuned LLMs
+_REFUSAL_OR_META_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("llm_refusal", re.compile(r"\b(?:as an ai|i cannot|i can't|i am unable to|sorry,? i cannot|cannot fulfill|inappropriate content|violates? (?:my |our )?policy)\b", re.IGNORECASE)),
+    ("meta_prefix", re.compile(r"^(?:here(?:'s| is) the (?:hinglish )?translation|translation:|hinglish:|output:|note:)\s*", re.IGNORECASE)),
+    ("markdown_fence", re.compile(r"```")),
+    ("prompt_echo", re.compile(r"(?:translate en to hi-latn|source english:|roman hinglish only)", re.IGNORECASE)),
+)
+
+
+def load_heldout_source_keys(
+    val_path: Path = DEFAULT_VAL_PATH,
+    test_path: Path = DEFAULT_TEST_PATH,
+) -> set[str]:
+    """Load canonical normalized source keys from protected val/test splits."""
+    keys: set[str] = set()
+    for split_path in (val_path, test_path):
+        if not split_path.exists():
+            continue
+        for rec in iter_canonical_jsonl(split_path):
+            key = canonical_key_text(rec.source_text)
+            if key:
+                keys.add(key)
+    return keys
+
+
+def clean_english_source_line(raw_text: str) -> str:
+    """Clean subtitle/dialogue formatting while preserving natural punctuation."""
+    text = _HTML_TAG_RE.sub("", raw_text or "")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # Join wrapped subtitle lines with a single space
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    joined = " ".join(lines)
+    joined = _WHITESPACE_RE.sub(" ", joined).strip()
+    # Strip leading dialogue dash artifact "- " if single speaker line
+    if joined.startswith("- ") and " - " not in joined:
+        joined = joined[2:].strip()
+    return normalize_text(joined)
+
+
+def is_usable_english_source(
+    text: str,
+    *,
+    min_words: int = 2,
+    max_words: int = 45,
+) -> tuple[bool, str | None]:
+    """Check whether a cleaned English line is suitable for direct distillation."""
+    if not text:
+        return False, "empty"
+    if _SFX_ONLY_RE.match(text):
+        return False, "sfx_only"
+    if _DEVANAGARI_OR_INDIC_RE.search(text):
+        return False, "non_english_indic"
+    if "http://" in text.lower() or "https://" in text.lower() or "www." in text.lower():
+        return False, "url_or_credit"
+    if "subtitles by" in text.lower() or "opensubtitles" in text.lower() or "synced by" in text.lower():
+        return False, "subtitle_credit"
+    words = _WORD_RE.findall(text)
+    if len(words) < min_words:
+        return False, "too_short"
+    if len(words) > max_words:
+        return False, "too_long"
+    alpha_chars = sum(1 for ch in text if ch.isalpha())
+    if alpha_chars < 4:
+        return False, "insufficient_letters"
+    return True, None
+
+
+def iter_local_source_items(
+    srt_dirs: list[Path],
+    txt_files: list[Path],
+    jsonl_files: list[Path],
+) -> Iterator[dict[str, Any]]:
+    """Stream English source items from local .srt/.vtt folders, .txt, and .jsonl files."""
+    for folder in srt_dirs:
+        if not folder.exists():
+            continue
+        files = sorted(
+            p for p in folder.rglob("*")
+            if p.is_file() and p.suffix.lower() in {".srt", ".vtt"}
+        )
+        for sub_file in files:
+            group_id = sub_file.stem
+            prev_lines: list[str] = []
+            try:
+                raw_content = sub_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for cue in iter_subtitle_cues(raw_content):
+                text = clean_english_source_line(cue.raw_text)
+                yield {
+                    "source_text": text,
+                    "source_origin": f"local_subtitle:{sub_file.name}",
+                    "context_type": ContextType.SUBTITLE.value,
+                    "license": "private_local_non_redistributable",
+                    "group_id": group_id,
+                    "context_before": prev_lines[-2:],
+                }
+                if text:
+                    prev_lines.append(text)
+
+    for txt_path in txt_files:
+        if not txt_path.exists():
+            continue
+        with txt_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh, start=1):
+                text = clean_english_source_line(line)
+                yield {
+                    "source_text": text,
+                    "source_origin": f"local_txt:{txt_path.name}",
+                    "context_type": ContextType.DIALOGUE.value,
+                    "license": "user_supplied_local",
+                    "group_id": f"{txt_path.stem}_{idx // 20}",
+                    "context_before": [],
+                }
+
+    for jpath in jsonl_files:
+        if not jpath.exists():
+            continue
+        with jpath.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                raw = row.get("source_text") or row.get("text") or row.get("en") or ""
+                text = clean_english_source_line(str(raw))
+                yield {
+                    "source_text": text,
+                    "source_origin": str(row.get("source_origin") or f"local_jsonl:{jpath.name}"),
+                    "context_type": str(row.get("context_type") or ContextType.DIALOGUE.value),
+                    "license": str(row.get("license") or "user_supplied_local"),
+                    "group_id": str(row.get("group_id") or f"{jpath.stem}_{idx // 20}"),
+                    "context_before": list(row.get("context_before") or [])[-2:],
+                }
+
+
+def iter_hf_open_dialogue_sources(
+    dataset_names: list[str],
+    max_per_dataset: int = 10000,
+) -> Iterator[dict[str, Any]]:
+    """Stream clean English conversational lines from open-license HF datasets.
+
+    Supported shorthands (run on Colab/Kaggle where Hugging Face is reachable):
+      - daily_dialog         (CC BY-NC-SA 4.0, multi-turn natural everyday dialogue)
+      - empathetic_dialogues (CC BY-NC 4.0, emotional conversational dialogue)
+      - tatoeba              (CC-BY 2.0 FR, natural spoken English sentences)
+      - <any_hf_repo_id>     (reads 'text', 'utterance', 'sentence', or 'dialog' fields)
+    """
+    if not dataset_names:
+        return
+    try:
+        from datasets import load_dataset  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError(
+            "Hugging Face `datasets` package is required for --hf-dataset. "
+            "Install it in Colab/Kaggle via: pip install -q datasets"
+        ) from exc
+
+    for name in dataset_names:
+        count = 0
+        key = name.strip().lower()
+        if key == "daily_dialog":
+            ds = load_dataset("daily_dialog", split="train", trust_remote_code=True)
+            for dlg_idx, row in enumerate(ds):
+                turns = row.get("dialog") or []
+                prev: list[str] = []
+                for utt in turns:
+                    text = clean_english_source_line(str(utt))
+                    yield {
+                        "source_text": text,
+                        "source_origin": "hf:daily_dialog",
+                        "context_type": ContextType.DIALOGUE.value,
+                        "license": "CC-BY-NC-SA-4.0",
+                        "group_id": f"daily_dialog_{dlg_idx}",
+                        "context_before": prev[-2:],
+                    }
+                    if text:
+                        prev.append(text)
+                    count += 1
+                    if count >= max_per_dataset:
+                        break
+                if count >= max_per_dataset:
+                    break
+        elif key == "empathetic_dialogues":
+            ds = load_dataset("facebook/empathetic_dialogues", split="train", trust_remote_code=True)
+            prev_by_conv: dict[str, list[str]] = {}
+            for row in ds:
+                conv_id = str(row.get("conv_id") or "ed")
+                raw = str(row.get("utterance") or "").replace("_comma_", ",")
+                text = clean_english_source_line(raw)
+                prev = prev_by_conv.setdefault(conv_id, [])
+                yield {
+                    "source_text": text,
+                    "source_origin": "hf:empathetic_dialogues",
+                    "context_type": ContextType.DIALOGUE.value,
+                    "license": "CC-BY-NC-4.0",
+                    "group_id": f"ed_{conv_id}",
+                    "context_before": prev[-2:],
+                }
+                if text:
+                    prev.append(text)
+                count += 1
+                if count >= max_per_dataset:
+                    break
+        elif key == "tatoeba":
+            ds = load_dataset("Helsinki-NLP/tatoeba_mt", "eng-hin", split="test", trust_remote_code=True)
+            for idx, row in enumerate(ds):
+                text = clean_english_source_line(str(row.get("sourceString") or ""))
+                yield {
+                    "source_text": text,
+                    "source_origin": "hf:tatoeba_en",
+                    "context_type": ContextType.SENTENCE.value,
+                    "license": "CC-BY-2.0-FR",
+                    "group_id": f"tatoeba_{idx // 50}",
+                    "context_before": [],
+                }
+                count += 1
+                if count >= max_per_dataset:
+                    break
+        else:
+            ds = load_dataset(name, split="train")
+            for idx, row in enumerate(ds):
+                raw = (
+                    row.get("text")
+                    or row.get("utterance")
+                    or row.get("sentence")
+                    or row.get("source_text")
+                    or row.get("en")
+                    or ""
+                )
+                text = clean_english_source_line(str(raw))
+                yield {
+                    "source_text": text,
+                    "source_origin": f"hf:{name}",
+                    "context_type": ContextType.DIALOGUE.value,
+                    "license": "see_upstream_hf_card",
+                    "group_id": f"hf_{idx // 25}",
+                    "context_before": [],
+                }
+                count += 1
+                if count >= max_per_dataset:
+                    break
+
+
+def build_teacher_system_prompt(style_profile: dict[str, Any]) -> str:
+    """Build a crisp direct en -> hi-Latn teacher system prompt from our style profile."""
+    ortho = style_profile.get("orthography_preferences", {})
+    anime = style_profile.get("anime_conventions", {})
+    keep_en = ", ".join(anime.get("keep_natural_english_terms", [])[:16])
+    avoid_sms = ", ".join(ortho.get("avoid_sms_shorthand", [])[:12])
+    honorifics = ", ".join(anime.get("preserve_japanese_honorifics", []))
+    return (
+        "You are an expert native bilingual Indian dialogue translator. "
+        "Translate the user's English dialogue DIRECTLY into natural spoken Roman Hinglish "
+        "(Latin/English alphabet ONLY — NEVER output Devanagari or Perso-Arabic script).\n"
+        "STRICT RULES:\n"
+        "1. Translate directly into natural everyday spoken Hinglish (NOT literal textbook Hindi). "
+        "Keep modern everyday English words naturally in English when Indians actually say them "
+        f"(e.g., {keep_en}).\n"
+        "2. Clean consistent spelling: use 'main' (I), 'mein' (in), 'hoon' (am), 'nahi' (no/not), "
+        "'woh' (that/he/she), 'yeh' (this), 'zyada' (more), 'kyun' (why), 'bahut' (very). "
+        f"Avoid messy SMS shorthand ({avoid_sms}).\n"
+        f"3. Preserve character names, Japanese honorifics ({honorifics}), stutters, and emotional tone/bluntness faithfully.\n"
+        "4. If speaker gender is NOT clear from context, prefer gender-neutral Hinglish phrasing instead of guessing.\n"
+        "5. Output ONLY the final single-line Roman Hinglish translation — NO explanations, NO quotes, NO labels, NO markdown."
+    )
+
+
+def build_teacher_user_prompt(item: dict[str, Any]) -> str:
+    """Format one English line (plus up to 2 short preceding context lines) for direct translation."""
+    ctx_before = [c for c in (item.get("context_before") or []) if c][-2:]
+    if ctx_before:
+        ctx_block = " | ".join(ctx_before)
+        return f"Previous context: {ctx_block}\nTranslate to Roman Hinglish: {item['source_text']}"
+    return f"Translate to Roman Hinglish: {item['source_text']}"
+
+
+def postprocess_teacher_output(raw_output: str) -> str:
+    """Strip harmless outer quotes/whitespace while keeping genuine content intact."""
+    text = (raw_output or "").strip()
+    # Keep first non-empty line if teacher added trailing notes after blank line
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if lines:
+        text = lines[0]
+    if len(text) >= 2 and ((text[0] == '"' and text[-1] == '"') or (text[0] == "'" and text[-1] == "'")):
+        text = text[1:-1].strip()
+    return normalize_text(text)
+
+
+def evaluate_teacher_pair(
+    item: dict[str, Any],
+    raw_target: str,
+    *,
+    teacher_model: str,
+    heldout_keys: set[str],
+    strict_spelling: bool = False,
+    avoid_sms_words: frozenset[str] = frozenset(),
+) -> tuple[CanonicalRecord | None, list[str]]:
+    """Run strict multi-stage QC on a single teacher-generated en -> hi-Latn pair."""
+    reasons: list[str] = []
+    source_text = str(item.get("source_text") or "").strip()
+    target_text = postprocess_teacher_output(raw_target)
+
+    if not target_text:
+        return None, ["empty_teacher_output"]
+
+    # 1. Zero leakage guard
+    if canonical_key_text(source_text) in heldout_keys:
+        return None, ["heldout_split_leakage"]
+
+    # 2. Refusal / meta-chatter guard
+    for code, pat in _REFUSAL_OR_META_PATTERNS:
+        if pat.search(raw_target or "") or pat.search(target_text):
+            reasons.append(code)
+
+    # 3. 100% Roman purity guard
+    if script_purity_rate([target_text]) < 1.0:
+        reasons.append("non_roman_script_leak")
+
+    # 4. Length ratio sanity guard (prevent hallucinated paragraphs or truncated words)
+    src_words = _WORD_RE.findall(source_text)
+    tgt_words = _WORD_RE.findall(target_text)
+    if len(src_words) >= 4:
+        ratio = len(tgt_words) / max(1, len(src_words))
+        if ratio < 0.35:
+            reasons.append("severe_undertranslation")
+        elif ratio > 3.2:
+            reasons.append("severe_overgeneration")
+
+    # 5. Optional strict zero-SMS spelling guard
+    if strict_spelling and avoid_sms_words:
+        tgt_lower_tokens = {w.lower() for w in tgt_words}
+        bad_sms = sorted(tgt_lower_tokens & avoid_sms_words)
+        if bad_sms:
+            reasons.append(f"sms_shorthand:{','.join(bad_sms[:3])}")
+
+    # 6. Build canonical synthetic record & run our repo's 12-check validator
+    rec_id = str(item.get("id") or make_deterministic_id("distilled_direct", source_text))
+    record = CanonicalRecord(
+        id=rec_id,
+        source_text=source_text,
+        target_text=target_text,
+        source_language="en",
+        target_language="hi-Latn",
+        source_dataset=f"distilled::{item.get('source_origin', 'unknown')}",
+        source_type=SourceType.SYNTHETIC.value,
+        context_type=str(item.get("context_type") or ContextType.DIALOGUE.value),
+        speaker=None,
+        addressee=None,
+        emotion=None,
+        tone=None,
+        license=str(item.get("license") or "synthetic_distilled"),
+        quality_status=QualityStatus.CLEANED.value,
+        split="train",
+        provenance=Provenance(
+            original_id=rec_id,
+            original_split="train",
+            source_url=None,
+            origin_stage=OriginStage.GENERATED.value,
+            group_id=str(item.get("group_id") or "distill_batch"),
+            domain="dialogue_distillation",
+            context_before=list(item.get("context_before") or [])[-2:],
+            category_tags=[
+                "direct_en_to_hi_latn",
+                f"teacher:{teacher_model}",
+                f"origin:{item.get('source_origin', 'unknown')}",
+            ],
+        ),
+    )
+
+    val_outcome = validate_canonical_record(record)
+    if not val_outcome.accepted:
+        reasons.extend(val_outcome.rejection_reasons)
+
+    if reasons:
+        return None, sorted(set(reasons))
+    return record, []
+
+
+class BaseTeacherBackend:
+    def translate_batch(self, items: list[dict[str, Any]], system_prompt: str) -> list[str]:
+        raise NotImplementedError
+
+
+class MockTeacherBackend(BaseTeacherBackend):
+    """Deterministic stdlib backend for local sandbox dry-run & unit testing."""
+
+    def translate_batch(self, items: list[dict[str, Any]], system_prompt: str) -> list[str]:
+        del system_prompt
+        outputs: list[str] = []
+        for item in items:
+            src = item["source_text"].lower()
+            if "bad_devanagari" in src:
+                outputs.append("मैं घर जा रहा हूँ")
+            elif "bad_refusal" in src:
+                outputs.append("As an AI, I cannot translate this line.")
+            elif "bad_literal" in src:
+                outputs.append("Yeh ekshan philm bahut gunavatta wali hai.")
+            else:
+                outputs.append("Theek hai yaar, chalo abhi ghar chalte hain.")
+        return outputs
+
+
+class VLLMTeacherBackend(BaseTeacherBackend):
+    """High-throughput batched Qwen teacher using vLLM (tuned for Colab/Kaggle T4)."""
+
+    def __init__(
+        self,
+        model_id: str,
+        *,
+        tensor_parallel_size: int = 1,
+        gpu_memory_utilization: float = 0.85,
+        max_model_len: int = 2048,
+        quantization: str | None = "auto",
+        enforce_eager: bool = False,
+        temperature: float = 0.25,
+        top_p: float = 0.9,
+        max_tokens: int = 160,
+    ) -> None:
+        from transformers import AutoTokenizer  # type: ignore
+        from vllm import LLM, SamplingParams  # type: ignore
+
+        resolved_quant: str | None = quantization
+        if quantization == "auto":
+            low = model_id.lower()
+            if "awq" in low:
+                resolved_quant = "awq"
+            elif "gptq" in low:
+                resolved_quant = "gptq"
+            else:
+                resolved_quant = None
+
+        llm_kwargs: dict[str, Any] = {
+            "model": model_id,
+            "dtype": "half",  # Tesla T4 (sm_75) requires FP16, not BF16
+            "tensor_parallel_size": tensor_parallel_size,
+            "gpu_memory_utilization": gpu_memory_utilization,
+            "max_model_len": max_model_len,
+            "enforce_eager": enforce_eager,
+            "trust_remote_code": True,
+        }
+        if resolved_quant:
+            llm_kwargs["quantization"] = resolved_quant
+
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+        self.llm = LLM(**llm_kwargs)
+        self.sampling_params = SamplingParams(
+            temperature=temperature,
+            top_p=top_p,
+            max_tokens=max_tokens,
+            stop=["\n\n"],
+        )
+
+    def translate_batch(self, items: list[dict[str, Any]], system_prompt: str) -> list[str]:
+        prompts: list[str] = []
+        for item in items:
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": build_teacher_user_prompt(item)},
+            ]
+            # Support Qwen3 thinking-off switch cleanly when available
+            try:
+                prompt = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=False,
+                )
+            except TypeError:
+                prompt = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+            prompts.append(prompt)
+
+        outputs = self.llm.generate(prompts, self.sampling_params, use_tqdm=False)
+        return [out.outputs[0].text.strip() if out.outputs else "" for out in outputs]
+
+
+class TransformersTeacherBackend(BaseTeacherBackend):
+    """Fallback teacher backend using Transformers (+ optional 4-bit bitsandbytes)."""
+
+    def __init__(
+        self,
+        model_id: str,
+        *,
+        load_in_4bit: bool = True,
+        temperature: float = 0.25,
+        max_tokens: int = 160,
+    ) -> None:
+        import torch  # type: ignore
+        from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore
+
+        self.torch = torch
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.tokenizer = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
+        if self.tokenizer.pad_token is None:
+            self.tokenizer.pad_token = self.tokenizer.eos_token
+        self.tokenizer.padding_side = "left"
+
+        model_kwargs: dict[str, Any] = {
+            "device_map": "auto",
+            "torch_dtype": torch.float16,
+            "trust_remote_code": True,
+        }
+        if load_in_4bit and "awq" not in model_id.lower() and "gptq" not in model_id.lower():
+            try:
+                from transformers import BitsAndBytesConfig  # type: ignore
+
+                model_kwargs["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_compute_dtype=torch.float16,
+                    bnb_4bit_quant_type="nf4",
+                )
+            except ImportError:
+                pass
+        self.model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
+        self.model.eval()
+
+    def translate_batch(self, items: list[dict[str, Any]], system_prompt: str) -> list[str]:
+        prompts: list[str] = []
+        for item in items:
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": build_teacher_user_prompt(item)},
+            ]
+            try:
+                prompt = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                    enable_thinking=False,
+                )
+            except TypeError:
+                prompt = self.tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=True,
+                )
+            prompts.append(prompt)
+
+        enc = self.tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=1024)
+        enc = {k: v.to(self.model.device) for k, v in enc.items()}
+        input_len = enc["input_ids"].shape[1]
+        with self.torch.no_grad():
+            gen = self.model.generate(
+                **enc,
+                max_new_tokens=self.max_tokens,
+                do_sample=self.temperature > 0,
+                temperature=max(self.temperature, 1e-5),
+                top_p=0.9,
+                pad_token_id=self.tokenizer.pad_token_id,
+            )
+        results: list[str] = []
+        for row in gen:
+            decoded = self.tokenizer.decode(row[input_len:], skip_special_tokens=True)
+            results.append(decoded.strip())
+        return results
+
+
+def cmd_prepare_sources(args: argparse.Namespace) -> dict[str, Any]:
+    heldout_keys = load_heldout_source_keys(Path(args.val_path), Path(args.test_path))
+    seen_keys: set[str] = set()
+    skip_counts: Counter[str] = Counter()
+    origin_counts: Counter[str] = Counter()
+    kept_items: list[dict[str, Any]] = []
+
+    sources: list[Iterator[dict[str, Any]]] = []
+    sources.append(
+        iter_local_source_items(
+            srt_dirs=[Path(p) for p in (args.input_srt_dir or [])],
+            txt_files=[Path(p) for p in (args.input_txt or [])],
+            jsonl_files=[Path(p) for p in (args.input_jsonl or [])],
+        )
+    )
+    if args.hf_dataset:
+        sources.append(
+            iter_hf_open_dialogue_sources(
+                args.hf_dataset,
+                max_per_dataset=args.max_per_dataset,
+            )
+        )
+
+    for stream in sources:
+        for item in stream:
+            if args.max_total and len(kept_items) >= args.max_total:
+                break
+            text = str(item.get("source_text") or "")
+            ok, reason = is_usable_english_source(
+                text,
+                min_words=args.min_words,
+                max_words=args.max_words,
+            )
+            if not ok:
+                skip_counts[reason or "invalid"] += 1
+                continue
+
+            ckey = canonical_key_text(text)
+            if ckey in heldout_keys:
+                skip_counts["heldout_leakage_blocked"] += 1
+                continue
+            if ckey in seen_keys:
+                skip_counts["duplicate_source"] += 1
+                continue
+
+            seen_keys.add(ckey)
+            item_id = hashlib.sha1(f"{item['source_origin']}::{ckey}".encode("utf-8")).hexdigest()[:16]
+            record_item = {
+                "id": f"src_{item_id}",
+                "source_text": text,
+                "source_origin": item["source_origin"],
+                "context_type": item["context_type"],
+                "license": item["license"],
+                "group_id": item["group_id"],
+                "context_before": item.get("context_before") or [],
+            }
+            kept_items.append(record_item)
+            origin_counts[item["source_origin"]] += 1
+
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", encoding="utf-8") as fh:
+        for obj in kept_items:
+            fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+    summary = {
+        "command": "prepare-sources",
+        "output_path": str(out_path),
+        "kept_source_lines": len(kept_items),
+        "heldout_keys_guarded": len(heldout_keys),
+        "origins": dict(origin_counts),
+        "skipped_breakdown": dict(skip_counts),
+    }
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return summary
+
+
+def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
+    style_path = Path(args.style_profile)
+    style_profile = json.loads(style_path.read_text(encoding="utf-8"))
+    system_prompt = build_teacher_system_prompt(style_profile)
+    avoid_sms = frozenset(
+        str(w).lower()
+        for w in style_profile.get("orthography_preferences", {}).get("avoid_sms_shorthand", [])
+    )
+
+    source_path = Path(args.source_pool)
+    if not source_path.exists():
+        raise FileNotFoundError(f"Source pool not found: {source_path}")
+
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    accepted_path = out_dir / "distilled_train.jsonl"
+    rejected_path = out_dir / "distilled_rejected.jsonl"
+    checkpoint_path = out_dir / "processed_ids.txt"
+
+    processed_ids: set[str] = set()
+    if args.resume and checkpoint_path.exists():
+        processed_ids = {
+            ln.strip()
+            for ln in checkpoint_path.read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        }
+
+    pending_items: list[dict[str, Any]] = []
+    with source_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            item = json.loads(line)
+            if item["id"] in processed_ids:
+                continue
+            pending_items.append(item)
+            if args.limit and len(pending_items) >= args.limit:
+                break
+
+    heldout_keys = load_heldout_source_keys(Path(args.val_path), Path(args.test_path))
+
+    backend_choice = args.backend
+    if args.dry_run:
+        backend_choice = "mock"
+
+    if backend_choice == "mock":
+        backend: BaseTeacherBackend = MockTeacherBackend()
+    elif backend_choice == "vllm":
+        backend = VLLMTeacherBackend(
+            args.teacher_model,
+            tensor_parallel_size=args.tensor_parallel_size,
+            gpu_memory_utilization=args.gpu_memory_utilization,
+            max_model_len=args.max_model_len,
+            quantization=args.quantization,
+            enforce_eager=args.enforce_eager,
+            temperature=args.temperature,
+            max_tokens=args.max_tokens,
+        )
+    elif backend_choice == "transformers":
+        backend = TransformersTeacherBackend(
+            args.teacher_model,
+            load_in_4bit=not args.no_4bit,
+            temperature=args.temperature,
+            max_tokens=args.max_tokens,
+        )
+    else:
+        raise ValueError(f"Unknown backend: {backend_choice}")
+
+    mode = "a" if args.resume else "w"
+    accepted_count = 0
+    rejected_count = 0
+    rejection_reasons: Counter[str] = Counter()
+    start_ts = time.time()
+
+    with (
+        accepted_path.open(mode, encoding="utf-8") as acc_fh,
+        rejected_path.open(mode, encoding="utf-8") as rej_fh,
+        checkpoint_path.open(mode, encoding="utf-8") as ckpt_fh,
+    ):
+        for offset in range(0, len(pending_items), args.batch_size):
+            batch = pending_items[offset : offset + args.batch_size]
+            raw_outputs = backend.translate_batch(batch, system_prompt)
+            for item, raw_out in zip(batch, raw_outputs):
+                rec, reasons = evaluate_teacher_pair(
+                    item,
+                    raw_out,
+                    teacher_model=args.teacher_model,
+                    heldout_keys=heldout_keys,
+                    strict_spelling=args.strict_spelling,
+                    avoid_sms_words=avoid_sms,
+                )
+                if rec is not None:
+                    acc_fh.write(json.dumps(rec.to_dict(), ensure_ascii=False) + "\n")
+                    accepted_count += 1
+                else:
+                    rej_fh.write(
+                        json.dumps(
+                            {
+                                "id": item["id"],
+                                "source_text": item["source_text"],
+                                "raw_teacher_output": raw_out,
+                                "rejection_reasons": reasons,
+                            },
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
+                    rejected_count += 1
+                    for r in reasons:
+                        rejection_reasons[r] += 1
+                ckpt_fh.write(item["id"] + "\n")
+            acc_fh.flush()
+            rej_fh.flush()
+            ckpt_fh.flush()
+
+            done = offset + len(batch)
+            elapsed = max(0.001, time.time() - start_ts)
+            if not args.quiet:
+                print(
+                    f"[distill] {done}/{len(pending_items)} processed | "
+                    f"accepted={accepted_count} rejected={rejected_count} | "
+                    f"{done / elapsed:.1f} lines/sec",
+                    file=sys.stderr,
+                )
+
+    summary = {
+        "command": "generate",
+        "backend": backend_choice,
+        "teacher_model": args.teacher_model,
+        "direct_en_to_hi_latn": True,
+        "forbid_intermediate_hindi_step": True,
+        "resumed_previously_done": len(processed_ids),
+        "processed_this_run": len(pending_items),
+        "accepted_this_run": accepted_count,
+        "rejected_this_run": rejected_count,
+        "acceptance_rate": round(accepted_count / max(1, len(pending_items)), 4),
+        "rejection_breakdown": dict(rejection_reasons),
+        "accepted_jsonl": str(accepted_path),
+        "rejected_jsonl": str(rejected_path),
+    }
+    report_path = out_dir / "distill_report.json"
+    report_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return summary
+
+
+def cmd_audit(args: argparse.Namespace) -> dict[str, Any]:
+    input_path = Path(args.input_jsonl)
+    if not input_path.exists():
+        raise FileNotFoundError(f"Distilled JSONL not found: {input_path}")
+
+    heldout_keys = load_heldout_source_keys(Path(args.val_path), Path(args.test_path))
+    total = 0
+    valid_records = 0
+    leaked = 0
+    non_roman = 0
+    mislabeled_human = 0
+    seen_pairs: set[tuple[str, str]] = set()
+    duplicates = 0
+    length_ratios: list[float] = []
+    origin_counts: Counter[str] = Counter()
+
+    for rec in iter_canonical_jsonl(input_path):
+        total += 1
+        origin_counts[rec.source_dataset] += 1
+        if rec.source_type != SourceType.SYNTHETIC.value:
+            mislabeled_human += 1
+        if canonical_key_text(rec.source_text) in heldout_keys:
+            leaked += 1
+        if script_purity_rate([rec.target_text]) < 1.0:
+            non_roman += 1
+        pair_key = (canonical_key_text(rec.source_text), canonical_key_text(rec.target_text))
+        if pair_key in seen_pairs:
+            duplicates += 1
+        else:
+            seen_pairs.add(pair_key)
+        outcome = validate_canonical_record(rec)
+        if outcome.accepted:
+            valid_records += 1
+        src_w = max(1, len(_WORD_RE.findall(rec.source_text)))
+        tgt_w = len(_WORD_RE.findall(rec.target_text))
+        length_ratios.append(tgt_w / src_w)
+
+    ready = (
+        total > 0
+        and leaked == 0
+        and non_roman == 0
+        and mislabeled_human == 0
+        and valid_records == total
+    )
+    summary = {
+        "command": "audit",
+        "input_jsonl": str(input_path),
+        "total_records": total,
+        "validator_passed": valid_records,
+        "heldout_leakage_count": leaked,
+        "non_roman_count": non_roman,
+        "mislabeled_non_synthetic_count": mislabeled_human,
+        "exact_duplicate_pairs": duplicates,
+        "avg_target_to_source_word_ratio": round(sum(length_ratios) / max(1, len(length_ratios)), 3),
+        "source_datasets": dict(origin_counts),
+        "ready_for_direct_student_training": ready,
+        "next_train_command": (
+            f"python3 scripts/train_direct_hinglish_kaggle.py "
+            f"--config configs/train_direct_hinglish_mt5_small.json "
+            f"--extra-train-jsonl {input_path} "
+            f"--output-dir ./hinglish_direct_v2"
+        ),
+    }
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return summary
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Direct English -> Roman Hinglish (en -> hi-Latn) teacher distillation pipeline (vLLM/Transformers, zero API keys)."
+    )
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    p_prep = sub.add_parser("prepare-sources", help="Collect & deduplicate clean English dialogue lines.")
+    p_prep.add_argument("--hf-dataset", action="append", default=[], help="Open-license HF dataset (daily_dialog, empathetic_dialogues, tatoeba, or repo id).")
+    p_prep.add_argument("--input-srt-dir", action="append", default=[], help="Local folder with .srt/.vtt subtitle files (kept private, never committed).")
+    p_prep.add_argument("--input-txt", action="append", default=[], help="Local plain-text file (1 English line per row).")
+    p_prep.add_argument("--input-jsonl", action="append", default=[], help="Local JSONL file with source_text/text/en field.")
+    p_prep.add_argument("--max-per-dataset", type=int, default=15000)
+    p_prep.add_argument("--max-total", type=int, default=50000)
+    p_prep.add_argument("--min-words", type=int, default=2)
+    p_prep.add_argument("--max-words", type=int, default=45)
+    p_prep.add_argument("--val-path", default=str(DEFAULT_VAL_PATH))
+    p_prep.add_argument("--test-path", default=str(DEFAULT_TEST_PATH))
+    p_prep.add_argument("--output", required=True, help="Output JSONL path for source_pool.jsonl.")
+
+    p_gen = sub.add_parser("generate", help="Run Qwen teacher distillation with auto-resume & 12-check QC.")
+    p_gen.add_argument("--source-pool", required=True, help="Input source_pool.jsonl from prepare-sources.")
+    p_gen.add_argument("--output-dir", required=True, help="Output directory (e.g. /content/drive/MyDrive/hinglish_distill).")
+    p_gen.add_argument("--teacher-model", default=DEFAULT_TEACHER_MODEL, help="Hugging Face Qwen checkpoint (e.g. Qwen/Qwen2.5-7B-Instruct-AWQ or compatible AWQ/Instruct checkpoint).")
+    p_gen.add_argument("--backend", choices=["vllm", "transformers", "mock"], default="vllm")
+    p_gen.add_argument("--style-profile", default=str(DEFAULT_STYLE_PROFILE))
+    p_gen.add_argument("--batch-size", type=int, default=64)
+    p_gen.add_argument("--tensor-parallel-size", type=int, default=1, help="1 for Colab T4, 2 for Kaggle T4 x2.")
+    p_gen.add_argument("--gpu-memory-utilization", type=float, default=0.85)
+    p_gen.add_argument("--max-model-len", type=int, default=2048)
+    p_gen.add_argument("--quantization", default="auto", help="auto, awq, gptq, bitsandbytes, or none.")
+    p_gen.add_argument("--enforce-eager", action="store_true", help="Disable CUDA graphs if T4 VRAM is tight.")
+    p_gen.add_argument("--no-4bit", action="store_true", help="Disable 4-bit bitsandbytes in transformers fallback.")
+    p_gen.add_argument("--temperature", type=float, default=0.25)
+    p_gen.add_argument("--max-tokens", type=int, default=160)
+    p_gen.add_argument("--strict-spelling", action="store_true", help="Reject outputs containing SMS shorthand listed in anime_style_profile.json.")
+    p_gen.add_argument("--resume", action="store_true", help="Resume from processed_ids.txt without re-translating done rows.")
+    p_gen.add_argument("--limit", type=int, default=0, help="Optional cap on lines processed in this run (0 = all).")
+    p_gen.add_argument("--val-path", default=str(DEFAULT_VAL_PATH))
+    p_gen.add_argument("--test-path", default=str(DEFAULT_TEST_PATH))
+    p_gen.add_argument("--dry-run", action="store_true", help="Use mock teacher locally for zero-GPU pipeline verification.")
+    p_gen.add_argument("--quiet", action="store_true")
+
+    p_aud = sub.add_parser("audit", help="Audit distilled JSONL for zero leakage, Roman purity & training readiness.")
+    p_aud.add_argument("--input-jsonl", required=True)
+    p_aud.add_argument("--val-path", default=str(DEFAULT_VAL_PATH))
+    p_aud.add_argument("--test-path", default=str(DEFAULT_TEST_PATH))
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    if args.subcommand == "prepare-sources":
+        cmd_prepare_sources(args)
+    elif args.subcommand == "generate":
+        cmd_generate(args)
+    elif args.subcommand == "audit":
+        cmd_audit(args)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
