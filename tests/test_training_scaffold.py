@@ -267,6 +267,8 @@ class TestTrainingScaffold(unittest.TestCase):
             gen_summary = cmd_generate(gen_args)
             self.assertTrue(gen_summary["direct_en_to_hi_latn"])
             self.assertTrue(gen_summary["forbid_intermediate_hindi_step"])
+            self.assertEqual(gen_summary["prompt_version"], "qwen_direct_hinglish_v2")
+            self.assertEqual(gen_summary["few_shot_example_pairs"], 10)
             self.assertEqual(gen_summary["accepted_this_run"], 2)
             self.assertEqual(gen_summary["rejected_this_run"], 3)
             self.assertIn("non_roman_script_leak", gen_summary["rejection_breakdown"])

@@ -64,6 +64,7 @@ from hinglish.evaluation.metrics import script_purity_rate
 from hinglish.subtitles.processor import iter_subtitle_cues
 
 DEFAULT_STYLE_PROFILE = ROOT / "configs" / "anime_style_profile.json"
+DEFAULT_PROMPT_CONFIG = ROOT / "configs" / "teacher_prompt_hinglish.json"
 DEFAULT_VAL_PATH = ROOT / "data" / "processed" / "validation.jsonl"
 DEFAULT_TEST_PATH = ROOT / "data" / "processed" / "test.jsonl"
 DEFAULT_TEACHER_MODEL = "nicklas373/Huihui-Qwen3.5-9B-abliterated-AWQ"
@@ -766,8 +767,56 @@ def build_teacher_system_prompt(style_profile: dict[str, Any]) -> str:
     )
 
 
-def build_teacher_user_prompt(item: dict[str, Any]) -> str:
-    """Format one English line with preceding context & tone hint so teacher translates by meaning, not literally."""
+def load_teacher_prompt_bundle(
+    style_profile: dict[str, Any],
+    prompt_config_path: Path | None = None,
+) -> dict[str, Any]:
+    """Load editable Qwen teacher instructions + calibrated few-shot direct Hinglish examples."""
+    if prompt_config_path is not None and prompt_config_path.exists():
+        cfg = json.loads(prompt_config_path.read_text(encoding="utf-8"))
+        role = str(cfg.get("system_role") or "You are an expert native Indian Hinglish translator.").strip()
+        rules = [str(r).strip() for r in (cfg.get("core_rules") or []) if str(r).strip()]
+        rules_block = "\n".join(f"{i}. {r}" for i, r in enumerate(rules, start=1))
+        system_prompt = f"{role}\nSTRICT RULES:\n{rules_block}"
+        mode_instructions = {
+            str(k).strip().lower(): str(v).strip()
+            for k, v in (cfg.get("mode_instructions") or {}).items()
+            if str(v).strip()
+        }
+        few_shot_messages: list[dict[str, str]] = []
+        for ex in (cfg.get("few_shot_examples") or []):
+            ex_src = str(ex.get("source_text") or "").strip()
+            ex_tgt = str(ex.get("target_text") or "").strip()
+            if not ex_src or not ex_tgt:
+                continue
+            few_shot_messages.append(
+                {
+                    "role": "user",
+                    "content": build_teacher_user_prompt(ex, mode_instructions=mode_instructions),
+                }
+            )
+            few_shot_messages.append({"role": "assistant", "content": ex_tgt})
+        return {
+            "prompt_version": str(cfg.get("prompt_version") or "custom"),
+            "system_prompt": system_prompt,
+            "mode_instructions": mode_instructions,
+            "few_shot_messages": few_shot_messages,
+        }
+
+    return {
+        "prompt_version": "fallback_style_profile",
+        "system_prompt": build_teacher_system_prompt(style_profile),
+        "mode_instructions": {},
+        "few_shot_messages": [],
+    }
+
+
+def build_teacher_user_prompt(
+    item: dict[str, Any],
+    *,
+    mode_instructions: dict[str, str] | None = None,
+) -> str:
+    """Format one English line with preceding context, mode & tone hint so teacher translates by meaning."""
     parts: list[str] = []
     ctx_before = [c for c in (item.get("context_before") or []) if c][-2:]
     if ctx_before:
@@ -775,6 +824,11 @@ def build_teacher_user_prompt(item: dict[str, Any]) -> str:
     genre = str(item.get("genre") or "").strip()
     if genre:
         parts.append(f"Scene tone: {genre} (translate idioms/sarcasm by natural meaning, never word-for-word)")
+    mode = str(item.get("mode") or "standard").strip().lower()
+    if mode_instructions and mode in mode_instructions:
+        parts.append(mode_instructions[mode])
+    elif mode != "standard":
+        parts.append(f"Mode: {mode}")
     parts.append(f"Translate to Roman Hinglish: {item['source_text']}")
     return "\n".join(parts)
 
@@ -888,15 +942,29 @@ def evaluate_teacher_pair(
 
 
 class BaseTeacherBackend:
-    def translate_batch(self, items: list[dict[str, Any]], system_prompt: str) -> list[str]:
+    def translate_batch(
+        self,
+        items: list[dict[str, Any]],
+        system_prompt: str,
+        *,
+        few_shot_messages: list[dict[str, str]] | None = None,
+        mode_instructions: dict[str, str] | None = None,
+    ) -> list[str]:
         raise NotImplementedError
 
 
 class MockTeacherBackend(BaseTeacherBackend):
     """Deterministic stdlib backend for local sandbox dry-run & unit testing."""
 
-    def translate_batch(self, items: list[dict[str, Any]], system_prompt: str) -> list[str]:
-        del system_prompt
+    def translate_batch(
+        self,
+        items: list[dict[str, Any]],
+        system_prompt: str,
+        *,
+        few_shot_messages: list[dict[str, str]] | None = None,
+        mode_instructions: dict[str, str] | None = None,
+    ) -> list[str]:
+        del system_prompt, few_shot_messages, mode_instructions
         outputs: list[str] = []
         for item in items:
             src = item["source_text"].lower()
@@ -980,12 +1048,23 @@ class VLLMTeacherBackend(BaseTeacherBackend):
             stop=["\n\n"],
         )
 
-    def translate_batch(self, items: list[dict[str, Any]], system_prompt: str) -> list[str]:
+    def translate_batch(
+        self,
+        items: list[dict[str, Any]],
+        system_prompt: str,
+        *,
+        few_shot_messages: list[dict[str, str]] | None = None,
+        mode_instructions: dict[str, str] | None = None,
+    ) -> list[str]:
         prompts: list[str] = []
+        base_msgs = [{"role": "system", "content": system_prompt}, *(few_shot_messages or [])]
         for item in items:
             messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": build_teacher_user_prompt(item)},
+                *base_msgs,
+                {
+                    "role": "user",
+                    "content": build_teacher_user_prompt(item, mode_instructions=mode_instructions),
+                },
             ]
             # Support Qwen3 thinking-off switch cleanly when available
             try:
@@ -1048,12 +1127,23 @@ class TransformersTeacherBackend(BaseTeacherBackend):
         self.model = AutoModelForCausalLM.from_pretrained(model_id, **model_kwargs)
         self.model.eval()
 
-    def translate_batch(self, items: list[dict[str, Any]], system_prompt: str) -> list[str]:
+    def translate_batch(
+        self,
+        items: list[dict[str, Any]],
+        system_prompt: str,
+        *,
+        few_shot_messages: list[dict[str, str]] | None = None,
+        mode_instructions: dict[str, str] | None = None,
+    ) -> list[str]:
         prompts: list[str] = []
+        base_msgs = [{"role": "system", "content": system_prompt}, *(few_shot_messages or [])]
         for item in items:
             messages = [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": build_teacher_user_prompt(item)},
+                *base_msgs,
+                {
+                    "role": "user",
+                    "content": build_teacher_user_prompt(item, mode_instructions=mode_instructions),
+                },
             ]
             try:
                 prompt = self.tokenizer.apply_chat_template(
@@ -1070,7 +1160,7 @@ class TransformersTeacherBackend(BaseTeacherBackend):
                 )
             prompts.append(prompt)
 
-        enc = self.tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=1024)
+        enc = self.tokenizer(prompts, return_tensors="pt", padding=True, truncation=True, max_length=2048)
         enc = {k: v.to(self.model.device) for k, v in enc.items()}
         input_len = enc["input_ids"].shape[1]
         with self.torch.no_grad():
@@ -1211,7 +1301,11 @@ def cmd_prepare_sources(args: argparse.Namespace) -> dict[str, Any]:
 def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
     style_path = Path(args.style_profile)
     style_profile = json.loads(style_path.read_text(encoding="utf-8"))
-    system_prompt = build_teacher_system_prompt(style_profile)
+    prompt_cfg_path = Path(args.prompt_config) if getattr(args, "prompt_config", None) else DEFAULT_PROMPT_CONFIG
+    prompt_bundle = load_teacher_prompt_bundle(style_profile, prompt_cfg_path)
+    system_prompt = prompt_bundle["system_prompt"]
+    few_shot_messages = prompt_bundle["few_shot_messages"]
+    mode_instructions = prompt_bundle["mode_instructions"]
     avoid_sms = frozenset(
         str(w).lower()
         for w in style_profile.get("orthography_preferences", {}).get("avoid_sms_shorthand", [])
@@ -1293,7 +1387,12 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
     ):
         for offset in range(0, len(pending_items), args.batch_size):
             batch = pending_items[offset : offset + args.batch_size]
-            raw_outputs = backend.translate_batch(batch, system_prompt)
+            raw_outputs = backend.translate_batch(
+                batch,
+                system_prompt,
+                few_shot_messages=few_shot_messages,
+                mode_instructions=mode_instructions,
+            )
             for item, raw_out in zip(batch, raw_outputs):
                 rec, reasons = evaluate_teacher_pair(
                     item,
@@ -1341,6 +1440,8 @@ def cmd_generate(args: argparse.Namespace) -> dict[str, Any]:
         "command": "generate",
         "backend": backend_choice,
         "teacher_model": args.teacher_model,
+        "prompt_version": prompt_bundle["prompt_version"],
+        "few_shot_example_pairs": len(few_shot_messages) // 2,
         "direct_en_to_hi_latn": True,
         "forbid_intermediate_hindi_step": True,
         "resumed_previously_done": len(processed_ids),
@@ -1500,6 +1601,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--tokenizer-id", default=None, help="Optional tokenizer repo override (auto-uses Qwen/Qwen3.5-9B for Qwen3.5-9B checkpoints).")
     p_gen.add_argument("--backend", choices=["vllm", "transformers", "mock"], default="vllm")
     p_gen.add_argument("--style-profile", default=str(DEFAULT_STYLE_PROFILE))
+    p_gen.add_argument("--prompt-config", default=str(DEFAULT_PROMPT_CONFIG), help="Editable JSON file with Qwen translation rules, mode instructions & few-shot Hinglish examples.")
     p_gen.add_argument("--batch-size", type=int, default=32)
     p_gen.add_argument("--tensor-parallel-size", type=int, default=1, help="1 for Colab T4, 2 for Kaggle T4 x2.")
     p_gen.add_argument("--gpu-memory-utilization", type=float, default=0.85)
