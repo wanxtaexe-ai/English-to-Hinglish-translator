@@ -557,14 +557,24 @@ def iter_local_source_items(
                 if text:
                     prev_lines.append(text)
 
-    for txt_path in txt_files:
-        if not txt_path.exists():
+    expanded_txt: list[Path] = []
+    for p in txt_files:
+        if not p.exists():
             continue
+        if p.is_dir():
+            expanded_txt.extend(sorted(f for f in p.rglob("*.txt") if f.is_file()))
+        else:
+            expanded_txt.append(p)
+
+    for txt_path in expanded_txt:
         prev_txt: list[str] = []
+        is_comic_txt = "webtoon" in str(txt_path).lower() or "comic" in str(txt_path).lower()
         with txt_path.open("r", encoding="utf-8", errors="replace") as fh:
             for idx, line in enumerate(fh, start=1):
                 # Strip leading '>' markers used in jef1056/anime-subtitles
                 raw_line = line.lstrip("> ").strip() if line.lstrip().startswith(">") else line
+                if is_comic_txt:
+                    raw_line = normalize_comic_allcaps(raw_line)
                 text = clean_english_source_line(raw_line)
                 yield {
                     "source_text": text,
@@ -580,9 +590,16 @@ def iter_local_source_items(
                     if len(prev_txt) > 4:
                         prev_txt = prev_txt[-2:]
 
-    for csv_path in (csv_files or []):
-        if not csv_path.exists():
+    expanded_csv: list[Path] = []
+    for p in (csv_files or []):
+        if not p.exists():
             continue
+        if p.is_dir():
+            expanded_csv.extend(sorted(f for f in p.rglob("*.csv") if f.is_file()))
+        else:
+            expanded_csv.append(p)
+
+    for csv_path in expanded_csv:
         with csv_path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
             reader = csv.DictReader(fh)
             for idx, row in enumerate(reader, start=1):
@@ -599,7 +616,7 @@ def iter_local_source_items(
                 )
                 if not raw:
                     continue
-                is_comic = "webtoon" in csv_path.name.lower() or "comic" in csv_path.name.lower()
+                is_comic = "webtoon" in str(csv_path).lower() or "comic" in str(csv_path).lower()
                 raw_str = normalize_comic_allcaps(str(raw)) if is_comic else str(raw)
                 pieces = split_anime_quote_sentences(raw_str) if "quote" in lower_map else [clean_english_source_line(raw_str)]
                 for text in pieces:
@@ -613,9 +630,16 @@ def iter_local_source_items(
                         "mode": str(lower_map.get("mode") or default_mode).strip().lower() or default_mode,
                     }
 
-    for jpath in jsonl_files:
-        if not jpath.exists():
+    expanded_jsonl: list[Path] = []
+    for p in jsonl_files:
+        if not p.exists():
             continue
+        if p.is_dir():
+            expanded_jsonl.extend(sorted(f for f in p.rglob("*.jsonl") if f.is_file()))
+        else:
+            expanded_jsonl.append(p)
+
+    for jpath in expanded_jsonl:
         with jpath.open("r", encoding="utf-8", errors="replace") as fh:
             for idx, line in enumerate(fh, start=1):
                 line = line.strip()
@@ -813,7 +837,15 @@ def iter_hf_open_dialogue_sources(
         elif key in {"profanity_bench", "bibbyresearch/profanitybench"}:
             # MIT-licensed multilingual profanity/slang benchmark: strictly excludes hate_speech==True
             # and extracts English conversational examples tagged mode='mature'.
-            ds = load_dataset("BibbyResearch/ProfanityBench", split="train", streaming=True)
+            ds = None
+            for sp in ("test", "train", "validation"):
+                try:
+                    ds = load_dataset("BibbyResearch/ProfanityBench", split=sp, streaming=True)
+                    break
+                except Exception:
+                    continue
+            if ds is None:
+                continue
             for idx, row in enumerate(ds):
                 if row.get("hate_speech") is True:
                     continue
@@ -861,7 +893,15 @@ def iter_hf_open_dialogue_sources(
                 if count >= dataset_limit:
                     break
         else:
-            ds = load_dataset(raw_name, split="train", streaming=True)
+            ds = None
+            for sp in ("train", "test", "validation"):
+                try:
+                    ds = load_dataset(raw_name, split=sp, streaming=True)
+                    break
+                except Exception:
+                    continue
+            if ds is None:
+                continue
             for idx, row in enumerate(ds):
                 if not isinstance(row, dict):
                     continue

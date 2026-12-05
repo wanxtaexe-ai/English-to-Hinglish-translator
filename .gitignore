@@ -14,6 +14,9 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+!data/processed/train.jsonl
+!data/processed/validation.jsonl
+!data/processed/test.jsonl
 data/rejected/*
 !data/rejected/.gitkeep
 data/synthetic/*
