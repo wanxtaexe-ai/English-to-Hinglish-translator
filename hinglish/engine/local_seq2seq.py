@@ -117,7 +117,12 @@ class DirectHinglishSeq2SeqBackend(ModelBackend):
             resolved_mode = (mode_override or "").strip().lower()
             if not resolved_mode:
                 slang_val = style.slang.value if style is not None else "balanced"
-                resolved_mode = "mature" if slang_val in {"high", "heavy", "unfiltered", "mature"} else "standard"
+                if slang_val == "nsfw":
+                    resolved_mode = "nsfw"
+                elif slang_val in {"high", "heavy", "unfiltered", "mature"}:
+                    resolved_mode = "mature"
+                else:
+                    resolved_mode = "standard"
             return f"[mode={resolved_mode}] {body}"
         return body
 

@@ -407,7 +407,7 @@ def train_nllb_direct(
     manifest = {
         "architecture_family": "nllb",
         "context_mode": "ctx_mode_src_v1",
-        "supported_modes": ["standard", "mature"],
+        "supported_modes": ["standard", "mature", "nsfw"],
         "translation_paradigm": "direct_en_to_roman_hinglish_end_to_end",
         "forbid_intermediate_hindi_step": True,
         "base_model_id": base_model_id,

@@ -1795,7 +1795,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_prep.add_argument("--input-txt", action="append", default=[], help="Local plain-text file (1 English line per row; auto-strips '>' prefixes).")
     p_prep.add_argument("--input-csv", action="append", default=[], help="Local CSV file (reads quote/text/dialogue/line/caption/en columns; repairs ALL-CAPS comic bubbles).")
     p_prep.add_argument("--input-jsonl", action="append", default=[], help="Local JSONL file with source_text/text/en, optional context_before, and optional mode field.")
-    p_prep.add_argument("--mode-tag", default="standard", help="Default adaptive mode tag for imported rows (e.g. standard or mature).")
+    p_prep.add_argument("--mode-tag", default="standard", help="Default adaptive mode tag for imported rows (e.g. standard, mature, or nsfw).")
     p_prep.add_argument("--max-per-dataset", type=int, default=15000)
     p_prep.add_argument("--max-total", type=int, default=50000)
     p_prep.add_argument("--min-words", type=int, default=2)

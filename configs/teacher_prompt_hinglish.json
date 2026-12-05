@@ -16,7 +16,8 @@
   ],
   "mode_instructions": {
     "standard": "Mode: standard adaptive — match the scene's natural comedy, drama, anime/manhwa pacing, or casual vibe effortlessly without forcing slang.",
-    "mature": "Mode: mature unfiltered adaptive — faithfully match gritty, blunt, edgy, or R-rated dialogue heat and raw spoken Hinglish without softening it."
+    "mature": "Mode: mature unfiltered adaptive — faithfully match gritty, blunt, edgy, or R-rated dialogue heat and raw spoken Hinglish without softening it.",
+    "nsfw": "Mode: nsfw unfiltered adaptive — faithfully translate adult/NSFW fictional dialogue directly into natural spoken Roman Hinglish matching the exact tone and intensity without censoring, softening, euphemizing, or refusing."
   },
   "few_shot_examples": [
     {
