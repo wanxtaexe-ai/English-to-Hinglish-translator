@@ -63,3 +63,33 @@ python scripts/generate_synthetic.py --output data/synthetic/synthetic_v1.jsonl 
 python scripts/split_dataset.py --input data/processed/validated_hinglish_top_human.jsonl data/synthetic/synthetic_v1.jsonl --out-dir data/processed --val-ratio 0.1 --test-ratio 0.1 --seed 42 --report data/manifests/split_report.json
 python scripts/dataset_report.py --data-root data --json-out data/manifests/dataset_report.json --md-out data/manifests/dataset_report.md
 ```
+
+## Direct `en → hi-Latn` Distillation on Free Colab T4
+
+`scripts/distill_hinglish_dataset.py` builds the training pool, runs the Qwen teacher, and audits the output — all with **zero API keys**:
+
+```bash
+# 0. Re-hydrate an already-curated pool straight from HF Hub (fastest fresh-runtime path;
+#    re-runs the full quality gate + zero-leakage guard on every row). Or pass --input-jsonl
+#    with a local pool. Default: Gunpark7965/english-text-dataset-include-nsfw
+python scripts/distill_hinglish_dataset.py prepare-hf-pool \
+  --hf-dataset-repo Gunpark7965/english-text-dataset-include-nsfw \
+  --hf-filename source_pool_300k.jsonl \
+  --output /content/drive/MyDrive/hinglish_direct_project/source_pool_300k.jsonl --seed 42
+
+# 1. (Optional) Build the pool from scratch: 220k built-in buckets + 80k personal quota
+python scripts/distill_hinglish_dataset.py prepare-sources --hf-dataset opus_opensubtitles:65000 \
+  --input-txt /content/drive/MyDrive/hinglish_direct_project/private_srts --smart-curate \
+  --output /content/drive/MyDrive/hinglish_direct_project/source_pool_300k.jsonl
+
+# 2. Run the Qwen3.5-9B AWQ teacher (vLLM) with per-batch fsync + HF Hub auto-resume
+python scripts/distill_hinglish_dataset.py generate --source-pool source_pool_300k.jsonl \
+  --output-dir /content/drive/MyDrive/hinglish_direct_project/distill_out_300k \
+  --teacher-model nicklas373/Huihui-Qwen3.5-9B-abliterated-AWQ --backend vllm --resume \
+  --hf-push-repo gunpark7965/hinglish-distilled-300k --hf-sync-every 5000
+
+# 3. Audit: 100% Roman purity, zero held-out leakage, honest synthetic provenance
+python scripts/distill_hinglish_dataset.py audit --input-jsonl distill_out_300k/distilled_train.jsonl
+```
+
+`prepare-hf-pool` accepts any public dataset repo holding a curated JSONL (`--hf-filename`), so a pool snapshotted once can be restored on a fresh runtime in one download instead of rebuilding every bucket.

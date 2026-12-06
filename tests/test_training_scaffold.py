@@ -274,6 +274,59 @@ class TestTrainingScaffold(unittest.TestCase):
             self.assertIn("non_roman_script_leak", gen_summary["rejection_breakdown"])
             self.assertIn("llm_refusal", gen_summary["rejection_breakdown"])
 
+            # Verify prepare-hf-pool re-hydrates a curated pool from JSONL (the HF path uses the
+            # same code after download) while re-running the full quality + leakage gate.
+            from scripts.distill_hinglish_dataset import cmd_prepare_hf_pool
+
+            snap_pool = tmp_path / "snap_pool.jsonl"
+            snap_pool.write_text(
+                "\n".join(
+                    json.dumps(r, ensure_ascii=False)
+                    for r in [
+                        {"id": "s1", "source_text": "What the hell do you think you're doing?", "mode": "mature",
+                         "source_origin": "hf:profanity_bench", "context_before": ["Hey, stop!"]},
+                        {"id": "s2", "source_text": "[Music]", "mode": "standard", "source_origin": "kaggle:anime"},
+                        {"id": "s3", "source_text": "Subtitles by Addic7ed", "source_origin": "kaggle:anime"},
+                        {"id": "s4", "source_text": first_test_rec.source_text, "source_origin": "kaggle:anime"},
+                        {"id": "s5", "source_text": "What the hell do you think you're doing?", "source_origin": "hf:dup"},
+                        {"id": "s6", "text": "We have to finish this raid before sunrise, otherwise the whole guild dies.",
+                         "mode": "nsfw", "source_origin": "hg:personal"},
+                        {"id": "s7", "source_text": "Get down!", "source_origin": "kaggle:anime"},
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rehydrated_out = tmp_path / "rehydrated_pool.jsonl"
+            rehydrate_args = parser.parse_args(
+                [
+                    "prepare-hf-pool",
+                    "--input-jsonl",
+                    str(snap_pool),
+                    "--output",
+                    str(rehydrated_out),
+                    "--seed",
+                    "42",
+                ]
+            )
+            rehydrate_summary = cmd_prepare_hf_pool(rehydrate_args)
+            self.assertEqual(rehydrate_summary["rows_read"], 7)
+            self.assertEqual(rehydrate_summary["kept_source_lines"], 3)
+            self.assertGreaterEqual(rehydrate_summary["skipped_breakdown"].get("heldout_leakage_blocked", 0), 1)
+            self.assertGreaterEqual(rehydrate_summary["skipped_breakdown"].get("duplicate_source", 0), 1)
+            self.assertGreaterEqual(rehydrate_summary["skipped_breakdown"].get("sfx_only", 0), 1)
+            self.assertGreaterEqual(rehydrate_summary["skipped_breakdown"].get("subtitle_credit_or_noise", 0), 1)
+            self.assertEqual(rehydrate_summary["mode_breakdown"], {"mature": 1, "nsfw": 1, "standard": 1})
+            rehydrated_rows = [
+                json.loads(ln) for ln in rehydrated_out.read_text(encoding="utf-8").splitlines() if ln.strip()
+            ]
+            for row in rehydrated_rows:
+                for field in ("id", "source_text", "source_origin", "context_type", "license", "mode", "complexity", "genre"):
+                    self.assertIn(field, row)
+            self.assertEqual(
+                [len(r["source_text"]) > 0 for r in rehydrated_rows], [True, True, True]
+            )
+
             # Re-running with --resume must skip all 5 already-processed items
             resume_summary = cmd_generate(gen_args)
             self.assertEqual(resume_summary["resumed_previously_done"], 5)

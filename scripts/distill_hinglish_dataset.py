@@ -1809,6 +1809,161 @@ def push_distill_dir_to_hf(out_dir: Path, repo_id: str, *, private: bool = True)
     return f"https://huggingface.co/datasets/{repo_id}"
 
 
+def pull_source_pool_from_hf(
+    repo_id: str,
+    filename: str = "source_pool_300k.jsonl",
+    *,
+    revision: str | None = None,
+) -> Path:
+    """Download an already-curated merged source pool JSONL from a public HF Dataset repo.
+
+    This is the fastest path on a fresh Colab runtime: one plain JSONL download
+    (no `datasets` auto-conversion, no Kaggle/HF bucket rebuilds) restores the
+    exact pool you curated earlier, ready for `generate`.
+    """
+    from huggingface_hub import hf_hub_download  # type: ignore
+
+    token = os.environ.get("HF_TOKEN") or None
+    try:
+        cached = hf_hub_download(
+            repo_id=repo_id,
+            filename=filename,
+            repo_type="dataset",
+            revision=revision,
+            token=token,
+        )
+    except Exception as exc:  # pragma: no cover - network dependent
+        raise RuntimeError(
+            f"Could not download '{filename}' from HF dataset repo '{repo_id}': {exc}. "
+            "Check the repo id/filename, or pass --input-jsonl with a local copy."
+        ) from exc
+    return Path(cached)
+
+
+def cmd_prepare_hf_pool(args: argparse.Namespace) -> dict[str, Any]:
+    """Re-hydrate a previously curated source pool from HF Hub, re-validating every row.
+
+    Re-runs the full quality gate (length/alpha/SFX/OCR/user-credit filters, dedupe,
+    and zero-leakage guard against `validation.jsonl` / `test.jsonl`) so a pool that
+    was snapshotted months ago can never smuggle in a held-out line or a junk row.
+    """
+    source_pool_path: Path
+    if getattr(args, "hf_dataset_repo", None):
+        source_pool_path = pull_source_pool_from_hf(
+            str(args.hf_dataset_repo).strip(),
+            str(getattr(args, "hf_filename", None) or "source_pool_300k.jsonl"),
+            revision=getattr(args, "hf_revision", None),
+        )
+    elif getattr(args, "input_jsonl", None):
+        source_pool_path = Path(str(args.input_jsonl))
+        if not source_pool_path.exists():
+            raise FileNotFoundError(f"Source pool not found: {source_pool_path}")
+    else:
+        raise ValueError("prepare-hf-pool needs --hf-dataset-repo or --input-jsonl")
+
+    heldout_keys = load_heldout_source_keys(Path(args.val_path), Path(args.test_path))
+    default_mode = str(getattr(args, "mode_tag", None) or "").strip().lower()
+    seen_keys: set[str] = set()
+    skip_counts: Counter[str] = Counter()
+    origin_counts: Counter[str] = Counter()
+    mode_counts: Counter[str] = Counter()
+    complexity_counts: Counter[str] = Counter()
+    genre_counts: Counter[str] = Counter()
+    items: list[dict[str, Any]] = []
+    total_read = 0
+
+    with source_pool_path.open("r", encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                skip_counts["bad_json"] += 1
+                continue
+            if not isinstance(row, dict):
+                skip_counts["bad_json"] += 1
+                continue
+            total_read += 1
+            raw = str(row.get("source_text") or row.get("text") or row.get("en") or "")
+            text = clean_english_source_line(raw)
+            ok, reason = is_usable_english_source(
+                text,
+                min_words=int(getattr(args, "min_words", 2)),
+                max_words=int(getattr(args, "max_words", 45)),
+            )
+            if not ok:
+                skip_counts[reason or "invalid"] += 1
+                continue
+            ckey = canonical_key_text(text)
+            if not ckey:
+                skip_counts["empty"] += 1
+                continue
+            if ckey in heldout_keys:
+                skip_counts["heldout_leakage_blocked"] += 1
+                continue
+            if ckey in seen_keys:
+                skip_counts["duplicate_source"] += 1
+                continue
+            seen_keys.add(ckey)
+
+            ctx_before = [str(c) for c in (row.get("context_before") or [])][-2:]
+            mode = str(row.get("mode") or default_mode or "standard").strip().lower()
+            if mode not in {"standard", "mature", "nsfw"}:
+                mode = "standard"
+            meta = classify_complexity_and_genre(text, ctx_before)
+            origin = str(row.get("source_origin") or "hf_pool")
+            items.append(
+                {
+                    "id": str(row.get("id") or f"src_{hashlib.sha1(f'{origin}::{ckey}'.encode('utf-8')).hexdigest()[:16]}"),
+                    "source_text": text,
+                    "source_origin": origin,
+                    "context_type": str(row.get("context_type") or ContextType.DIALOGUE.value),
+                    "license": str(row.get("license") or "see_upstream_hf_card"),
+                    "group_id": str(row.get("group_id") or ""),
+                    "context_before": ctx_before,
+                    "mode": mode,
+                    "complexity": str(row.get("complexity") or meta["complexity"]),
+                    "genre": str(row.get("genre") or meta["genre"]),
+                }
+            )
+
+    if getattr(args, "shuffle", True):
+        random.Random(int(getattr(args, "seed", 42))).shuffle(items)
+    max_total = int(getattr(args, "max_total", 0) or 0)
+    if max_total > 0:
+        items = items[:max_total]
+
+    for item in items:
+        origin_counts[item["source_origin"]] += 1
+        mode_counts[item["mode"]] += 1
+        complexity_counts[item["complexity"]] += 1
+        genre_counts[item["genre"]] += 1
+
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("w", encoding="utf-8") as fh:
+        for obj in items:
+            fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
+
+    summary = {
+        "command": "prepare-hf-pool",
+        "source_pool": str(source_pool_path),
+        "output_path": str(out_path),
+        "rows_read": total_read,
+        "kept_source_lines": len(items),
+        "heldout_keys_guarded": len(heldout_keys),
+        "mode_breakdown": dict(mode_counts),
+        "complexity_breakdown": dict(complexity_counts),
+        "genre_breakdown": dict(genre_counts),
+        "origins": dict(origin_counts),
+        "skipped_breakdown": dict(skip_counts),
+    }
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return summary
+
+
 def cmd_merge_pools(args: argparse.Namespace) -> dict[str, Any]:
     """Merge multiple curated source pools (e.g., 220k built-in + 80k personal) without duplicates or leakage."""
     heldout_keys = load_heldout_source_keys(Path(args.val_path), Path(args.test_path))
@@ -2004,6 +2159,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--public-hf", action="store_true", help="Make pushed HF dataset public (default: private).")
     p_gen.add_argument("--quiet", action="store_true")
 
+    p_hfpool = sub.add_parser(
+        "prepare-hf-pool",
+        help="Re-hydrate an already-curated source pool straight from HF Hub (fastest fresh-runtime path).",
+    )
+    p_hfpool.add_argument("--hf-dataset-repo", default=None, help="HF Dataset repo holding the curated pool, e.g. Gunpark7965/english-text-dataset-include-nsfw.")
+    p_hfpool.add_argument("--hf-filename", default="source_pool_300k.jsonl", help="File name inside the HF dataset repo.")
+    p_hfpool.add_argument("--hf-revision", default=None, help="Optional branch/revision of the HF dataset repo.")
+    p_hfpool.add_argument("--input-jsonl", default=None, help="Or use a local curated pool JSONL instead of downloading.")
+    p_hfpool.add_argument("--output", required=True, help="Output source pool JSONL path (e.g. Drive source_pool_300k.jsonl).")
+    p_hfpool.add_argument("--max-total", type=int, default=0, help="Optional cap on kept rows (0 = keep all).")
+    p_hfpool.add_argument("--mode-tag", default=None, help="Fallback mode when a row carries no mode (standard/mature/nsfw).")
+    p_hfpool.add_argument("--min-words", type=int, default=2)
+    p_hfpool.add_argument("--max-words", type=int, default=45)
+    p_hfpool.add_argument("--seed", type=int, default=42)
+    p_hfpool.add_argument("--no-shuffle", dest="shuffle", action="store_false", help="Keep original file order.")
+    p_hfpool.add_argument("--val-path", default=str(DEFAULT_VAL_PATH))
+    p_hfpool.add_argument("--test-path", default=str(DEFAULT_TEST_PATH))
+
     p_merge = sub.add_parser("merge-pools", help="Merge multiple curated pools (e.g. 220k built-in + 80k personal) into one shuffled pool.")
     p_merge.add_argument("--pool", action="append", required=True, help="Input pool JSONL path (repeat for multiple pools).")
     p_merge.add_argument("--output", required=True, help="Merged output pool JSONL path.")
@@ -2030,6 +2203,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.subcommand == "prepare-sources":
         cmd_prepare_sources(args)
+    elif args.subcommand == "prepare-hf-pool":
+        cmd_prepare_hf_pool(args)
     elif args.subcommand == "generate":
         cmd_generate(args)
     elif args.subcommand == "audit":
